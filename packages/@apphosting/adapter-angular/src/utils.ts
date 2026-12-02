@@ -197,7 +197,7 @@ function extractManifest(output: string): ValidManifest {
       if (start < 0) continue;
     }
     // Text before the "{" is a line the build printed without a trailing newline
-    const head = lines[start].slice(lines[start].indexOf("{"));
+    const head = start === end ? lines[start].slice(lines[start].indexOf("{")) : "{";
     let candidate: unknown;
     try {
       // Joined without newlines, as before, so a string wrapped across lines still parses

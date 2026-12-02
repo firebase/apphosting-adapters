@@ -136,6 +136,12 @@ ${manifest}
     );
   });
 
+  it("parses a manifest that follows a partial line with braces", async () => {
+    const { parseOutputBundleOptions } = await importUtils;
+    const output = `rendered { route: '/' }${manifest}`;
+    assert.equal(parseOutputBundleOptions(output).serverFilePath, serverFilePath);
+  });
+
   it("parses a manifest with trailing whitespace", async () => {
     const { parseOutputBundleOptions } = await importUtils;
     const output = manifest.replace(/$/gm, " \t");
