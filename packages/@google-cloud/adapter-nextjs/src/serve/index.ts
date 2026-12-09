@@ -8,7 +8,14 @@ import {
   parsePort,
   validateRoutingManifest,
 } from "./boot";
-import { GuardRequestLike, isGuarded, isValidManifestShape, toHeaders } from "./guard";
+import {
+  countConditionalConfigRoutes,
+  GuardRequestLike,
+  isConditionalRoute,
+  isGuarded,
+  isValidManifestShape,
+  toHeaders,
+} from "./guard";
 import {
   CDN_CACHE_CONTROL_HEADERS,
   isCdnCacheHeader,
@@ -24,9 +31,11 @@ export {
   BootOptions,
   CDN_CACHE_CONTROL_HEADERS,
   checkVulnerableNextVersion,
+  countConditionalConfigRoutes,
   createGuardedRequestListener,
   GuardRequestLike,
   isCdnCacheHeader,
+  isConditionalRoute,
   isGuarded,
   isValidManifestShape,
   NO_STORE_CACHE_CONTROL,

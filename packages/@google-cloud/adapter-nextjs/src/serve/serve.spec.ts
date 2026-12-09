@@ -1,5 +1,5 @@
 import type * as httpTypes from "http";
-import type { NextRoutingManifest } from "../contracts";
+import type { NextRoutingManifest, NextRoutingRouteHas } from "../contracts";
 
 // Use CJS require() at top-level so Node 22's built-in stripTypeScriptModuleTypes
 // + loadCJSModule works seamlessly with both plain `npm test` (ts-mocha) and
@@ -26,7 +26,9 @@ const { spawn, spawnSync } = childProcess;
 const {
   CDN_CACHE_CONTROL_HEADERS,
   checkVulnerableNextVersion,
+  countConditionalConfigRoutes,
   createGuardedRequestListener,
+  isConditionalRoute,
   isGuarded,
   isValidManifestShape,
   NO_STORE_CACHE_CONTROL,
@@ -411,6 +413,576 @@ describe("serve.js — (a) isGuarded URL corpus", () => {
     });
     assert.strictEqual(isValidManifestShape(badRegexManifest), false);
     assert.strictEqual(await isGuarded({ url: "/about" }, badRegexManifest), true);
+
+    for (const phase of ["beforeMiddleware", "beforeFiles", "afterFiles", "fallback"] as const) {
+      const badPhaseRegexManifest = createBaseManifest({
+        routing: {
+          ...manifest.routing,
+          middlewareMatchers: [],
+          [phase]: [{ sourceRegex: "[unclosed-group", has: [{ type: "cookie", key: "tier" }] }],
+        },
+      });
+      assert.strictEqual(isValidManifestShape(badPhaseRegexManifest), false);
+      assert.strictEqual(await isGuarded({ url: "/about" }, badPhaseRegexManifest), true);
+
+      const badHasShapeManifest = createBaseManifest({
+        routing: {
+          ...manifest.routing,
+          middlewareMatchers: [],
+          [phase]: [
+            {
+              sourceRegex: "^/pricing$",
+              has: "cookie" as unknown as NextRoutingRouteHas[],
+            },
+          ],
+        },
+      });
+      assert.strictEqual(isValidManifestShape(badHasShapeManifest), false);
+      assert.strictEqual(await isGuarded({ url: "/about" }, badHasShapeManifest), true);
+    }
+  });
+});
+
+describe("serve.js — (a2) Conditional next.config rewrites, headers, and redirects (has/missing)", () => {
+  function createNoMiddlewareManifest(
+    routingOverrides: Partial<NextRoutingManifest["routing"]> = {},
+    topOverrides: Partial<NextRoutingManifest> = {},
+  ): NextRoutingManifest {
+    return createBaseManifest({
+      ...topOverrides,
+      middleware: null,
+      routing: {
+        caseSensitive: false,
+        beforeMiddleware: [],
+        middlewareMatchers: [],
+        beforeFiles: [],
+        afterFiles: [],
+        dynamicRoutes: [],
+        onMatch: [],
+        fallback: [],
+        shouldNormalizeNextData: false,
+        ...routingOverrides,
+      },
+    });
+  }
+
+  it("guards conditional beforeFiles, afterFiles, and fallback rewrites with has/missing whether or not conditions hold", async () => {
+    const manifest = createNoMiddlewareManifest({
+      beforeFiles: [
+        {
+          source: "/pricing",
+          sourceRegex: "^\\/pricing(?:\\/)?$",
+          destination: "/pricing-enterprise",
+          has: [{ type: "header", key: "x-tier", value: "enterprise" }],
+        },
+        {
+          source: "/offer",
+          sourceRegex: "^\\/offer(?:\\/)?$",
+          destination: "/banner-default",
+          missing: [{ type: "cookie", key: "tier", value: "vip" }],
+        },
+      ],
+      // Top-level next.config rewrites() array is also emitted into afterFiles by Next.js.
+      afterFiles: [
+        {
+          source: "/docs/:slug*",
+          sourceRegex: "^\\/docs(?:\\/((?:[^\\/]+?)(?:\\/(?:[^\\/]+?))*))?(?:\\/)?$",
+          destination: "/docs-v2/$1",
+          has: [{ type: "query", key: "v", value: "2" }],
+        },
+        {
+          source: "/beta-missing",
+          sourceRegex: "^\\/beta-missing(?:\\/)?$",
+          destination: "/stable",
+          missing: [{ type: "header", key: "x-beta" }],
+        },
+      ],
+      fallback: [
+        {
+          source: "/legacy/:path*",
+          sourceRegex: "^\\/legacy(?:\\/((?:[^\\/]+?)(?:\\/(?:[^\\/]+?))*))?(?:\\/)?$",
+          destination: "https://old.example.com/$1",
+          has: [{ type: "host", value: "beta.example.com" }],
+        },
+        {
+          source: "/fallback-missing",
+          sourceRegex: "^\\/fallback-missing(?:\\/)?$",
+          destination: "/fallback-target",
+          missing: [{ type: "cookie", key: "optout" }],
+        },
+      ],
+    });
+
+    assert.strictEqual(countConditionalConfigRoutes(manifest), 6);
+
+    // beforeFiles + has (header): guarded BOTH when header matches and when absent
+    assert.strictEqual(
+      await isGuarded({ url: "/pricing", headers: { "x-tier": "enterprise" } }, manifest),
+      true,
+    );
+    assert.strictEqual(await isGuarded({ url: "/pricing" }, manifest), true);
+
+    // beforeFiles + missing (cookie): guarded BOTH when cookie is missing and when present
+    assert.strictEqual(await isGuarded({ url: "/offer" }, manifest), true);
+    assert.strictEqual(
+      await isGuarded({ url: "/offer", headers: { cookie: "tier=vip" } }, manifest),
+      true,
+    );
+
+    // afterFiles + has (query): guarded BOTH with and without ?v=2
+    assert.strictEqual(await isGuarded({ url: "/docs/getting-started?v=2" }, manifest), true);
+    assert.strictEqual(await isGuarded({ url: "/docs/getting-started" }, manifest), true);
+    assert.strictEqual(await isGuarded({ url: "/docs" }, manifest), true);
+
+    // afterFiles + missing (header): guarded BOTH with and without x-beta
+    assert.strictEqual(await isGuarded({ url: "/beta-missing" }, manifest), true);
+    assert.strictEqual(
+      await isGuarded({ url: "/beta-missing", headers: { "x-beta": "1" } }, manifest),
+      true,
+    );
+
+    // fallback + has (host): guarded BOTH on matching host and on non-matching host
+    assert.strictEqual(
+      await isGuarded({ url: "/legacy/page", headers: { host: "beta.example.com" } }, manifest),
+      true,
+    );
+    assert.strictEqual(
+      await isGuarded({ url: "/legacy/page", headers: { host: "www.example.com" } }, manifest),
+      true,
+    );
+
+    // fallback + missing (cookie): guarded BOTH when cookie is absent and when present
+    assert.strictEqual(await isGuarded({ url: "/fallback-missing" }, manifest), true);
+    assert.strictEqual(
+      await isGuarded({ url: "/fallback-missing", headers: { cookie: "optout=1" } }, manifest),
+      true,
+    );
+
+    // Non-matching URLs (including direct requests to destination pages) stay unguarded
+    assert.strictEqual(await isGuarded({ url: "/" }, manifest), false);
+    assert.strictEqual(await isGuarded({ url: "/about" }, manifest), false);
+    assert.strictEqual(
+      await isGuarded(
+        { url: "/about", headers: { "x-cloudrun-conditional-route-guard": "1" } },
+        manifest,
+      ),
+      false,
+    );
+    assert.strictEqual(await isGuarded({ url: "/pricing-enterprise" }, manifest), false);
+    assert.strictEqual(await isGuarded({ url: "/banner-default" }, manifest), false);
+  });
+
+  it("guards conditional headers and redirects in beforeMiddleware with has/missing whether or not conditions hold", async () => {
+    const manifest = createNoMiddlewareManifest({
+      beforeMiddleware: [
+        // Conditional header with has
+        {
+          source: "/header-has",
+          sourceRegex: "^\\/header-has(?:\\/)?$",
+          headers: { "x-variant": "vip" },
+          has: [{ type: "cookie", key: "tier", value: "vip" }],
+        },
+        // Conditional header with missing
+        {
+          source: "/header-missing",
+          sourceRegex: "^\\/header-missing(?:\\/)?$",
+          headers: { "x-anon": "1" },
+          missing: [{ type: "header", key: "authorization" }],
+        },
+        // Conditional redirect with has
+        {
+          source: "/promo",
+          sourceRegex: "^\\/promo(?:\\/)?$",
+          headers: { Location: "/promo-vip" },
+          status: 307,
+          has: [{ type: "cookie", key: "vip", value: "1" }],
+        },
+        // Conditional redirect with missing
+        {
+          source: "/onboarding",
+          sourceRegex: "^\\/onboarding(?:\\/)?$",
+          headers: { Location: "/welcome" },
+          status: 307,
+          missing: [{ type: "cookie", key: "onboarded" }],
+        },
+      ],
+    });
+
+    assert.strictEqual(countConditionalConfigRoutes(manifest), 4);
+
+    // Conditional headers: guarded regardless of condition
+    assert.strictEqual(
+      await isGuarded({ url: "/header-has", headers: { cookie: "tier=vip" } }, manifest),
+      true,
+    );
+    assert.strictEqual(await isGuarded({ url: "/header-has" }, manifest), true);
+    assert.strictEqual(await isGuarded({ url: "/header-missing" }, manifest), true);
+    assert.strictEqual(
+      await isGuarded(
+        { url: "/header-missing", headers: { authorization: "Bearer tok" } },
+        manifest,
+      ),
+      true,
+    );
+
+    // Conditional redirects: guarded regardless of condition
+    assert.strictEqual(
+      await isGuarded({ url: "/promo", headers: { cookie: "vip=1" } }, manifest),
+      true,
+    );
+    assert.strictEqual(await isGuarded({ url: "/promo" }, manifest), true);
+    assert.strictEqual(await isGuarded({ url: "/onboarding" }, manifest), true);
+    assert.strictEqual(
+      await isGuarded({ url: "/onboarding", headers: { cookie: "onboarded=1" } }, manifest),
+      true,
+    );
+
+    // Non-matching URL stays unguarded
+    assert.strictEqual(await isGuarded({ url: "/about" }, manifest), false);
+    assert.strictEqual(await isGuarded({ url: "/promo-vip" }, manifest), false);
+  });
+
+  it("does not guard unconditional rewrites/headers/redirects, empty has/missing, priority internal rules, or onMatch rules", async () => {
+    const manifest = createNoMiddlewareManifest({
+      beforeMiddleware: [
+        // Unconditional header
+        {
+          source: "/static-header",
+          sourceRegex: "^\\/static-header(?:\\/)?$",
+          headers: { "x-static": "1" },
+        },
+        // Unconditional redirect
+        {
+          source: "/old-redirect",
+          sourceRegex: "^\\/old-redirect(?:\\/)?$",
+          headers: { Location: "/new-redirect" },
+          status: 308,
+        },
+        // Empty has/missing arrays
+        {
+          source: "/empty-conds",
+          sourceRegex: "^\\/empty-conds(?:\\/)?$",
+          headers: { "x-empty": "1" },
+          has: [],
+          missing: [],
+        },
+        // Next.js internal trailingSlash: true file-extension redirect (marked priority: true)
+        {
+          source: "/:file((?!\\.well-known(?:/.*)?)(?:[^/]+/)*[^/]+\\.\\w+)/",
+          sourceRegex: "^(?:\\/((?!\\.well-known(?:\\/.*)?)(?:[^/]+\\/)*[^/]+\\.\\w+))\\/$",
+          headers: { Location: "/$1" },
+          status: 308,
+          missing: [{ type: "header", key: "x-nextjs-data" }],
+          priority: true,
+        },
+      ],
+      beforeFiles: [
+        {
+          source: "/uncond-before",
+          sourceRegex: "^\\/uncond-before(?:\\/)?$",
+          destination: "/about",
+        },
+      ],
+      afterFiles: [
+        {
+          source: "/uncond-after",
+          sourceRegex: "^\\/uncond-after(?:\\/)?$",
+          destination: "/about",
+          has: [],
+        },
+      ],
+      fallback: [
+        {
+          source: "/uncond-fallback",
+          sourceRegex: "^\\/uncond-fallback(?:\\/)?$",
+          destination: "/about",
+          missing: [],
+        },
+      ],
+      // Next.js internal deploymentId onMatch header carries has: rsc=1 on /:path* and must not guard every route
+      onMatch: [
+        {
+          source: "/:path*",
+          sourceRegex: "^(?:\\/((?:[^\\/]+?)(?:\\/(?:[^\\/]+?))*))?(?:\\/)?$",
+          headers: { "x-nextjs-nav-deployment-id": "dpl_123" },
+          has: [{ type: "header", key: "rsc", value: "1" }],
+        },
+      ],
+    });
+
+    assert.strictEqual(countConditionalConfigRoutes(manifest), 0);
+    assert.strictEqual(isConditionalRoute(manifest.routing.beforeMiddleware[3]), false);
+
+    assert.strictEqual(await isGuarded({ url: "/" }, manifest), false);
+    assert.strictEqual(await isGuarded({ url: "/about" }, manifest), false);
+    assert.strictEqual(await isGuarded({ url: "/static-header" }, manifest), false);
+    assert.strictEqual(await isGuarded({ url: "/old-redirect" }, manifest), false);
+    assert.strictEqual(await isGuarded({ url: "/empty-conds" }, manifest), false);
+    assert.strictEqual(await isGuarded({ url: "/sitemap.xml/" }, manifest), false);
+    assert.strictEqual(await isGuarded({ url: "/uncond-before" }, manifest), false);
+    assert.strictEqual(await isGuarded({ url: "/uncond-after" }, manifest), false);
+    assert.strictEqual(await isGuarded({ url: "/uncond-fallback" }, manifest), false);
+  });
+
+  it("handles basePath, basePath: false, i18n (explicit, implicit defaultLocale, domains, trailingSlash), case sensitivity, percent-encoding, and /_next/data", async () => {
+    const manifest = createNoMiddlewareManifest(
+      {
+        beforeMiddleware: [
+          // Normal conditional header with basePath + i18n baked in (as Next.js compiles it)
+          {
+            source: "/docs/:nextInternalLocale(en|fr)/pricing",
+            sourceRegex: "^\\/docs(?:\\/(en|fr))\\/pricing(?:\\/)?$",
+            headers: { "x-pricing-variant": "enterprise" },
+            has: [{ type: "header", key: "x-tier", value: "enterprise" }],
+          },
+          // Conditional redirect with basePath: false & locale: false (matches outside basePath!)
+          {
+            source: "/legacy",
+            sourceRegex: "^\\/legacy(?:\\/)?$",
+            headers: { Location: "/docs/new" },
+            status: 307,
+            has: [{ type: "cookie", key: "beta" }],
+          },
+          // Domain-specific defaultLocale redirect for fr.example.com
+          {
+            source: "/docs/fr/fr-only",
+            sourceRegex: "^\\/docs\\/fr\\/fr-only(?:\\/)?$",
+            headers: { Location: "/docs/fr/special" },
+            status: 307,
+            has: [{ type: "cookie", key: "vip" }],
+          },
+          // trailingSlash: true root conditional rule (requires slash after locale)
+          {
+            source: "/docs/:nextInternalLocale(en|fr)/",
+            sourceRegex: "^\\/docs(?:\\/(en|fr))\\/(?:\\/)?$",
+            headers: { "x-home-variant": "1" },
+            has: [{ type: "cookie", key: "home_ab" }],
+          },
+        ],
+        beforeFiles: [
+          {
+            source: "/docs/:nextInternalLocale(en|fr)/offer",
+            sourceRegex: "^\\/docs(?:\\/(en|fr))\\/offer(?:\\/)?$",
+            destination: "/docs/$1/vip",
+            has: [{ type: "cookie", key: "tier", value: "vip" }],
+          },
+        ],
+      },
+      {
+        basePath: "/docs",
+        i18n: {
+          locales: ["en", "fr"],
+          defaultLocale: "en",
+          domains: [{ domain: "fr.example.com", defaultLocale: "fr" }],
+        },
+      },
+    );
+
+    // Explicit locale under basePath
+    assert.strictEqual(await isGuarded({ url: "/docs/fr/pricing" }, manifest), true);
+    assert.strictEqual(await isGuarded({ url: "/docs/en/offer" }, manifest), true);
+    // Implicit defaultLocale ("en") under basePath
+    assert.strictEqual(await isGuarded({ url: "/docs/pricing" }, manifest), true);
+    assert.strictEqual(await isGuarded({ url: "/docs/offer/" }, manifest), true);
+    // Case-insensitive + percent-encoded
+    assert.strictEqual(await isGuarded({ url: "/docs/PRICING" }, manifest), true);
+    assert.strictEqual(await isGuarded({ url: "/docs/pric%69ng" }, manifest), true);
+    // Pages Router /_next/data under basePath (with and without explicit locale)
+    assert.strictEqual(
+      await isGuarded({ url: "/docs/_next/data/test-build-id/pricing.json" }, manifest),
+      true,
+    );
+    assert.strictEqual(
+      await isGuarded({ url: "/docs/_next/data/test-build-id/fr/offer.json" }, manifest),
+      true,
+    );
+    assert.strictEqual(
+      await isGuarded({ url: "/docs/_next/data/test-build-id/about.json" }, manifest),
+      false,
+    );
+    // basePath: false conditional redirect outside basePath IS guarded; /docs/legacy is not
+    assert.strictEqual(await isGuarded({ url: "/legacy" }, manifest), true);
+    assert.strictEqual(await isGuarded({ url: "/docs/legacy" }, manifest), false);
+    // Domain defaultLocale matching
+    assert.strictEqual(
+      await isGuarded({ url: "/docs/fr-only", headers: { host: "fr.example.com" } }, manifest),
+      true,
+    );
+    assert.strictEqual(
+      await isGuarded({ url: "/docs/fr-only", headers: { host: "en.example.com" } }, manifest),
+      false,
+    );
+    // Root with trailingSlash: true + i18n (both /docs and /docs/ and /docs/_next/data/.../en.json)
+    assert.strictEqual(await isGuarded({ url: "/docs" }, manifest), true);
+    assert.strictEqual(await isGuarded({ url: "/docs/" }, manifest), true);
+    assert.strictEqual(
+      await isGuarded({ url: "/docs/_next/data/test-build-id/en.json" }, manifest),
+      true,
+    );
+    // Non-matching paths stay unguarded
+    assert.strictEqual(await isGuarded({ url: "/docs/about" }, manifest), false);
+    assert.strictEqual(await isGuarded({ url: "/docs/fr/about" }, manifest), false);
+    assert.strictEqual(await isGuarded({ url: "/pricing" }, manifest), false);
+
+    // Respects caseSensitive: true
+    const caseSensitiveManifest = createNoMiddlewareManifest({
+      caseSensitive: true,
+      beforeFiles: [
+        {
+          source: "/pricing",
+          sourceRegex: "^\\/pricing(?:\\/)?$",
+          destination: "/pricing-vip",
+          has: [{ type: "cookie", key: "vip" }],
+        },
+      ],
+    });
+    assert.strictEqual(await isGuarded({ url: "/pricing" }, caseSensitiveManifest), true);
+    assert.strictEqual(await isGuarded({ url: "/Pricing" }, caseSensitiveManifest), false);
+  });
+
+  it("guards a path rewritten unconditionally onto a downstream conditional rewrite", async () => {
+    const manifest = createNoMiddlewareManifest({
+      beforeFiles: [
+        {
+          source: "/shop/:item",
+          sourceRegex: "^\\/shop\\/([^\\/]+?)(?:\\/)?$",
+          destination: "/catalog/$1",
+        },
+        {
+          source: "/external-doc",
+          sourceRegex: "^\\/external-doc(?:\\/)?$",
+          destination: "https://docs.example.com/external-doc",
+        },
+      ],
+      afterFiles: [
+        {
+          source: "/catalog/:item",
+          sourceRegex: "^\\/catalog\\/([^\\/]+?)(?:\\/)?$",
+          destination: "/catalog-vip/$1",
+          has: [{ type: "cookie", key: "tier", value: "vip" }],
+        },
+      ],
+      fallback: [
+        {
+          source: "/:path*",
+          sourceRegex: "^\\/external-doc$",
+          destination: "/fallback-conditional",
+          has: [{ type: "cookie", key: "fb" }],
+        },
+      ],
+    });
+
+    // /shop/shoes unconditionally rewrites to /catalog/shoes which hits conditional afterFiles
+    assert.strictEqual(await isGuarded({ url: "/shop/shoes" }, manifest), true);
+    assert.strictEqual(await isGuarded({ url: "/catalog/shoes" }, manifest), true);
+    // Unconditional external rewrite in beforeFiles terminates before conditional fallback
+    assert.strictEqual(await isGuarded({ url: "/external-doc" }, manifest), false);
+    // Unrelated path stays unguarded
+    assert.strictEqual(await isGuarded({ url: "/about" }, manifest), false);
+  });
+
+  it("clamps Cache-Control over real HTTP for config-conditional-routes paths in both matching and non-matching variants while keeping unguarded static routes cacheable", async () => {
+    const manifest = createNoMiddlewareManifest({
+      beforeMiddleware: [
+        {
+          source: "/pricing",
+          sourceRegex: "^\\/pricing(?:\\/)?$",
+          headers: { "x-pricing-variant": "enterprise" },
+          has: [{ type: "header", key: "x-tier", value: "enterprise" }],
+        },
+        {
+          source: "/offer",
+          sourceRegex: "^\\/offer(?:\\/)?$",
+          headers: { "x-offer-variant": "vip" },
+          has: [{ type: "cookie", key: "tier", value: "vip" }],
+        },
+      ],
+      beforeFiles: [
+        {
+          source: "/pricing",
+          sourceRegex: "^\\/pricing(?:\\/)?$",
+          destination: "/pricing-enterprise",
+          has: [{ type: "header", key: "x-tier", value: "enterprise" }],
+        },
+        {
+          source: "/offer",
+          sourceRegex: "^\\/offer(?:\\/)?$",
+          destination: "/banner-vip",
+          has: [{ type: "cookie", key: "tier", value: "vip" }],
+        },
+        {
+          source: "/offer",
+          sourceRegex: "^\\/offer(?:\\/)?$",
+          destination: "/banner-default",
+          missing: [{ type: "cookie", key: "tier", value: "vip" }],
+        },
+      ],
+    });
+
+    const nextListener: httpTypes.RequestListener = (req, res) => {
+      res.setHeader("Cache-Control", "s-maxage=31536000");
+      if (req.url === "/") {
+        res.end("Config Conditional Routes Home");
+        return;
+      }
+      if (req.url === "/pricing") {
+        if (req.headers["x-tier"] === "enterprise") {
+          res.setHeader("x-pricing-variant", "enterprise");
+          res.end("Enterprise Pricing Tier");
+        } else {
+          res.end("Standard Pricing Tier");
+        }
+        return;
+      }
+      if (req.url === "/offer") {
+        if (String(req.headers.cookie ?? "").includes("tier=vip")) {
+          res.setHeader("x-offer-variant", "vip");
+          res.end("VIP Member Banner");
+        } else {
+          res.end("Default Public Banner");
+        }
+        return;
+      }
+      res.writeHead(404);
+      res.end("not-found");
+    };
+
+    const server = http.createServer(createGuardedRequestListener(manifest, nextListener));
+    const port = await getFreePort();
+    await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+
+    try {
+      // Unconditional home page stays cacheable with max-age=0 appended
+      const homeRes = await httpGet(port, "/");
+      assert.strictEqual(homeRes.statusCode, 200);
+      assert.strictEqual(homeRes.headers["cache-control"], "s-maxage=31536000, max-age=0");
+
+      // /pricing without x-tier header (default variant) MUST still be guarded
+      const pricingDefault = await httpGet(port, "/pricing");
+      assert.strictEqual(pricingDefault.statusCode, 200);
+      assert.strictEqual(pricingDefault.headers["cache-control"], NO_STORE_CACHE_CONTROL);
+      assert.strictEqual(pricingDefault.body, "Standard Pricing Tier");
+
+      // /pricing with x-tier: enterprise header MUST be guarded
+      const pricingEnt = await httpGet(port, "/pricing", { "x-tier": "enterprise" });
+      assert.strictEqual(pricingEnt.statusCode, 200);
+      assert.strictEqual(pricingEnt.headers["cache-control"], NO_STORE_CACHE_CONTROL);
+      assert.strictEqual(pricingEnt.headers["x-pricing-variant"], "enterprise");
+      assert.strictEqual(pricingEnt.body, "Enterprise Pricing Tier");
+
+      // /offer without cookie MUST be guarded
+      const offerDefault = await httpGet(port, "/offer");
+      assert.strictEqual(offerDefault.statusCode, 200);
+      assert.strictEqual(offerDefault.headers["cache-control"], NO_STORE_CACHE_CONTROL);
+
+      // /offer with tier=vip cookie MUST be guarded
+      const offerVip = await httpGet(port, "/offer", { cookie: "tier=vip" });
+      assert.strictEqual(offerVip.statusCode, 200);
+      assert.strictEqual(offerVip.headers["cache-control"], NO_STORE_CACHE_CONTROL);
+      assert.strictEqual(offerVip.headers["x-offer-variant"], "vip");
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });
 

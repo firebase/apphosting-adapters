@@ -931,6 +931,77 @@ describe("@google-cloud/adapter-nextjs", () => {
         { sourceRegex: "^/dashboard$", source: "/dashboard" },
       );
     });
+
+    it("preserves non-secret has/missing conditions on beforeMiddleware, beforeFiles, afterFiles, and fallback routes for serve.js", () => {
+      const manifest = buildNextRoutingManifest({
+        repoRoot: tempDir,
+        nextVersion: "16.4.3",
+        buildId: "build-1",
+        outputMode: "standalone",
+        projectDir: ".",
+        distDir: ".next",
+        serverDir: ".next/standalone",
+        config: {},
+        routing: {
+          beforeMiddleware: [
+            {
+              source: "/pricing",
+              sourceRegex: "^\\/pricing(?:\\/)?$",
+              headers: { "x-pricing-variant": "enterprise" },
+              has: [{ type: "header", key: "x-tier", value: "enterprise" }],
+            },
+            {
+              source: "/promo",
+              sourceRegex: "^\\/promo(?:\\/)?$",
+              headers: { Location: "/promo-vip" },
+              status: 307,
+              missing: [{ type: "cookie", key: "seen" }],
+            },
+          ],
+          beforeFiles: [
+            {
+              source: "/offer",
+              sourceRegex: "^\\/offer(?:\\/)?$",
+              destination: "/banner-vip",
+              has: [{ type: "cookie", key: "tier", value: "vip" }],
+            },
+          ],
+          afterFiles: [
+            {
+              source: "/docs/:slug*",
+              sourceRegex: "^\\/docs(?:\\/((?:[^\\/]+?)(?:\\/(?:[^\\/]+?))*))?(?:\\/)?$",
+              destination: "/docs-v2/$1",
+              has: [{ type: "query", key: "v", value: "2" }],
+            },
+          ],
+          fallback: [
+            {
+              source: "/legacy/:path*",
+              sourceRegex: "^\\/legacy(?:\\/((?:[^\\/]+?)(?:\\/(?:[^\\/]+?))*))?(?:\\/)?$",
+              destination: "https://old.example.com/$1",
+              has: [{ type: "host", value: "beta.example.com" }],
+            },
+          ],
+        },
+        outputs: {},
+      });
+
+      assert.deepStrictEqual(manifest.routing.beforeMiddleware[0].has, [
+        { type: "header", key: "x-tier", value: "enterprise" },
+      ]);
+      assert.deepStrictEqual(manifest.routing.beforeMiddleware[1].missing, [
+        { type: "cookie", key: "seen" },
+      ]);
+      assert.deepStrictEqual(manifest.routing.beforeFiles[0].has, [
+        { type: "cookie", key: "tier", value: "vip" },
+      ]);
+      assert.deepStrictEqual(manifest.routing.afterFiles[0].has, [
+        { type: "query", key: "v", value: "2" },
+      ]);
+      assert.deepStrictEqual(manifest.routing.fallback[0].has, [
+        { type: "host", value: "beta.example.com" },
+      ]);
+    });
   });
 
   const smokeIt = process.env.SMOKE_TEST === "1" ? it : it.skip;

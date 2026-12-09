@@ -4,7 +4,7 @@ import * as http from "http";
 import { createRequire } from "module";
 import * as path from "path";
 import type { NextRoutingManifest } from "../contracts";
-import { isGuarded, isValidManifestShape } from "./guard";
+import { countConditionalConfigRoutes, isGuarded, isValidManifestShape } from "./guard";
 import { wrapResponseForGuard } from "./headers";
 
 export interface BootOptions {
@@ -279,7 +279,10 @@ export async function boot(options: BootOptions = {}): Promise<void> {
     const matchersCount = Array.isArray(m.routing.middlewareMatchers)
       ? m.routing.middlewareMatchers.length
       : "all";
-    console.log(`[serve.js] mode=${mode} next=${m.nextVersion} guard=on matchers=${matchersCount}`);
+    const conditionalRoutesCount = countConditionalConfigRoutes(m);
+    console.log(
+      `[serve.js] mode=${mode} next=${m.nextVersion} guard=on matchers=${matchersCount} conditionalRoutes=${conditionalRoutesCount}`,
+    );
 
     await serverPromise;
   } catch (err) {
