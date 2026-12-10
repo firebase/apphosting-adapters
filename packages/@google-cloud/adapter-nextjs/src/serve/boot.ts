@@ -4,7 +4,7 @@ import * as http from "http";
 import { createRequire } from "module";
 import * as path from "path";
 import type { NextRoutingManifest } from "../contracts";
-import { countConditionalConfigRoutes, isGuarded, isValidManifestShape } from "./guard";
+import { countConditionalConfigRoutes, createGuardEvaluator, isValidManifestShape } from "./guard";
 import { wrapResponseForGuard } from "./headers";
 
 export interface BootOptions {
@@ -95,11 +95,12 @@ export function createGuardedRequestListener(
   manifest: NextRoutingManifest,
   nextListener: http.RequestListener,
 ): http.RequestListener {
+  const evaluateGuard = createGuardEvaluator(manifest);
   return (req: http.IncomingMessage, res: http.ServerResponse) => {
     void (async () => {
       let guarded = true;
       try {
-        guarded = await isGuarded(req, manifest);
+        guarded = await evaluateGuard(req);
       } catch {
         guarded = true;
       }

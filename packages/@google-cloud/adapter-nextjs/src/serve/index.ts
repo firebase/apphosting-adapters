@@ -10,6 +10,8 @@ import {
 } from "./boot";
 import {
   countConditionalConfigRoutes,
+  createGuardEvaluator,
+  GuardEvaluator,
   GuardRequestLike,
   isConditionalRoute,
   isGuarded,
@@ -33,6 +35,8 @@ export {
   checkVulnerableNextVersion,
   countConditionalConfigRoutes,
   createGuardedRequestListener,
+  createGuardEvaluator,
+  GuardEvaluator,
   GuardRequestLike,
   isCdnCacheHeader,
   isConditionalRoute,

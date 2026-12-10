@@ -28,6 +28,7 @@ const {
   checkVulnerableNextVersion,
   countConditionalConfigRoutes,
   createGuardedRequestListener,
+  createGuardEvaluator,
   isConditionalRoute,
   isGuarded,
   isValidManifestShape,
@@ -888,6 +889,125 @@ describe("serve.js — (a2) Conditional next.config rewrites, headers, and redir
     assert.strictEqual(await isGuarded({ url: "/external-doc" }, manifest), false);
     // Unrelated path stays unguarded
     assert.strictEqual(await isGuarded({ url: "/about" }, manifest), false);
+  });
+
+  it("guards /_next/data URLs when trailingSlash: true internal 308 redirect precedes conditional beforeFiles/afterFiles rules", async () => {
+    const trailingSlashManifest = createNoMiddlewareManifest({
+      beforeMiddleware: [
+        // Next.js internal trailingSlash: true 308 redirect on non-trailing paths
+        {
+          source: "/:path((?!.+\\.[^/]+$).*[^/])",
+          sourceRegex: "^(?:/((?!.+\\.[^/]+$).*[^/]))$",
+          headers: { Location: "/$1/" },
+          status: 308,
+          priority: true,
+        },
+      ],
+      beforeFiles: [
+        {
+          source: "/pricing/",
+          sourceRegex: "^\\/pricing\\/$",
+          destination: "/pricing-enterprise/",
+          has: [{ type: "header", key: "x-tier", value: "enterprise" }],
+        },
+      ],
+      afterFiles: [
+        {
+          source: "/offer/",
+          sourceRegex: "^\\/offer\\/$",
+          destination: "/offer-vip/",
+          missing: [{ type: "cookie", key: "optout" }],
+        },
+      ],
+    });
+
+    assert.strictEqual(
+      await isGuarded({ url: "/_next/data/test-build-id/pricing.json" }, trailingSlashManifest),
+      true,
+    );
+    assert.strictEqual(
+      await isGuarded({ url: "/_next/data/test-build-id/offer.json" }, trailingSlashManifest),
+      true,
+    );
+    assert.strictEqual(
+      await isGuarded({ url: "/_next/data/test-build-id/about.json" }, trailingSlashManifest),
+      false,
+    );
+
+    const basePathTrailingSlashManifest = createNoMiddlewareManifest(
+      {
+        beforeMiddleware: [
+          {
+            source: "/docs/:path((?!.+\\.[^/]+$).*[^/])",
+            sourceRegex: "^\\/docs(?:/((?!.+\\.[^/]+$).*[^/]))?$",
+            headers: { Location: "/docs/$1/" },
+            status: 308,
+            priority: true,
+          },
+        ],
+        beforeFiles: [
+          {
+            source: "/docs/",
+            sourceRegex: "^\\/docs\\/$",
+            destination: "/docs/vip/",
+            has: [{ type: "cookie", key: "vip" }],
+          },
+        ],
+      },
+      { basePath: "/docs" },
+    );
+
+    assert.strictEqual(
+      await isGuarded(
+        { url: "/docs/_next/data/test-build-id/index.json" },
+        basePathTrailingSlashManifest,
+      ),
+      true,
+    );
+    assert.strictEqual(
+      await isGuarded(
+        { url: "/docs/_next/data/test-build-id/about.json" },
+        basePathTrailingSlashManifest,
+      ),
+      false,
+    );
+  });
+
+  it("validates manifest and route regexes once in createGuardEvaluator rather than per request", async () => {
+    let sourceRegexReads = 0;
+    const staticRedirect = {
+      source: "/old",
+      destination: "/new",
+      status: 308,
+      get sourceRegex(): string {
+        sourceRegexReads++;
+        return "^\\/old$";
+      },
+    };
+    const staticManifest = createNoMiddlewareManifest({
+      beforeMiddleware: [staticRedirect],
+    });
+
+    const evaluate = createGuardEvaluator(staticManifest);
+    const readsAfterSetup = sourceRegexReads;
+    assert.ok(readsAfterSetup > 0, "Expected setup to validate sourceRegex at least once");
+
+    assert.strictEqual(await evaluate({ url: "/" }), false);
+    assert.strictEqual(await evaluate({ url: "/about" }), false);
+    assert.strictEqual(await evaluate({ url: "/old" }), false);
+    assert.strictEqual(
+      sourceRegexReads,
+      readsAfterSetup,
+      "Expected static-only evaluator not to re-validate route regexes on incoming requests",
+    );
+
+    // Malformed request targets still fail closed on the cached evaluator.
+    assert.strictEqual(await evaluate({ url: "//evil" }), true);
+    assert.strictEqual(await evaluate({ url: "/%ZZ" }), true);
+
+    // Invalid manifest fails closed without throwing during setup or evaluation.
+    const brokenEvaluate = createGuardEvaluator({} as unknown as NextRoutingManifest);
+    assert.strictEqual(await brokenEvaluate({ url: "/about" }), true);
   });
 
   it("clamps Cache-Control over real HTTP for config-conditional-routes paths in both matching and non-matching variants while keeping unguarded static routes cacheable", async () => {

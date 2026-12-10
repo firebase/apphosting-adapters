@@ -176,26 +176,23 @@ function stripLocalePrefix(
   pathname: string,
   locales: readonly string[] | undefined,
   caseSensitive: boolean,
-): { pathname: string; strippedLocale?: string } {
+): string {
   if (!locales || locales.length === 0) {
-    return { pathname };
+    return pathname;
   }
   const segments = pathname.split("/");
   const firstSeg = segments[1];
   if (!firstSeg) {
-    return { pathname };
+    return pathname;
   }
   const matched = locales.find((loc) =>
     caseSensitive ? loc === firstSeg : loc.toLowerCase() === firstSeg.toLowerCase(),
   );
   if (!matched) {
-    return { pathname };
+    return pathname;
   }
   const rest = "/" + segments.slice(2).join("/");
-  return {
-    pathname: rest === "" ? "/" : rest,
-    strippedLocale: matched,
-  };
+  return rest === "" ? "/" : rest;
 }
 
 function normalizeNextDataPath(
@@ -242,84 +239,35 @@ function tagConditionalRoutesInPhase(routes: NextRoutingRoute[]): NextRoutingRou
   });
 }
 
+export type GuardEvaluator = (req: GuardRequestLike | null | undefined) => Promise<boolean>;
+
 /**
- * Determines whether Next.js could invoke `proxy.ts` / `middleware.ts` or apply a conditional
- * (`has`/`missing`) `next.config` header, redirect, or rewrite for the given request.
+ * Validates `manifest` once and precomputes routing tables so request-time guard checks
+ * do not re-validate or recompile route regexes on every incoming request.
  *
- * Delegates route matching, `i18n`, `basePath`, and rewrite chaining to `@next/routing`'s
- * `resolveRoutes` (Next.js's own routing engine).
- *
- * Fails closed (`true`) on:
- * - broken or invalid manifest
- * - missing or non-origin-form `req.url` (`http://...`, `//...`, `\...`)
- * - invalid percent-encoding or encoded `//` / `\`
- * - `undefined` `middlewareMatchers` (match-all in `@next/routing`)
- * - any request matching a conditional `has`/`missing` header, redirect, or rewrite
- *   (regardless of whether the condition holds at request time)
- * - any exception thrown during route resolution
+ * Returns an async evaluator that fails closed (`true`) on any invalid manifest, malformed
+ * request target, `undefined` `middlewareMatchers`, matching middleware / conditional
+ * (`has`/`missing`) `next.config` rule, or runtime error.
  */
-export async function isGuarded(
-  req: GuardRequestLike | null | undefined,
-  manifest: NextRoutingManifest,
-): Promise<boolean> {
+export function createGuardEvaluator(manifest: NextRoutingManifest): GuardEvaluator {
   try {
     if (!isValidManifestShape(manifest)) {
-      return true;
-    }
-
-    if (!req || typeof req.url !== "string" || req.url.length === 0) {
-      return true;
-    }
-
-    const target = req.url;
-    // Enforce origin-form target: must start with single '/', no '\\'
-    if (!target.startsWith("/") || target.startsWith("//") || target.includes("\\")) {
-      return true;
-    }
-
-    const rawHost = req.headers?.host;
-    const host = (Array.isArray(rawHost) ? rawHost[0] : rawHost)?.trim() || "localhost";
-    const parsedUrl = new URL(target, `http://${host}`);
-
-    // Decode pathname upfront to catch invalid %-sequences (URIError -> catch -> true)
-    // and encoded '//' or '\' or null byte bypasses.
-    const decodedPathname = decodeURIComponent(parsedUrl.pathname);
-    if (
-      !decodedPathname.startsWith("/") ||
-      decodedPathname.startsWith("//") ||
-      decodedPathname.includes("\\") ||
-      decodedPathname.includes("\0")
-    ) {
-      return true;
+      return () => Promise.resolve(true);
     }
 
     const r = manifest.routing;
     // Undefined middlewareMatchers means match-all in @next/routing.
     if (r.middlewareMatchers === undefined) {
-      return true;
+      return () => Promise.resolve(true);
     }
 
     const hasConditionalRoutes = countConditionalConfigRoutes(manifest) > 0;
     const hasMiddleware = r.middlewareMatchers.length > 0;
-    if (!hasMiddleware && !hasConditionalRoutes) {
-      return false;
-    }
-
     const caseSensitive = r.caseSensitive ?? false;
     const basePath = manifest.basePath || "";
-    const insideBasePath =
-      !basePath ||
-      pathHasPrefix(parsedUrl.pathname, basePath, caseSensitive) ||
-      pathHasPrefix(decodedPathname, basePath, caseSensitive);
-
-    // If basePath is configured and the request does not start with basePath,
-    // Next.js does not invoke middleware; only conditional rules with `basePath: false`
-    // can match outside basePath.
-    if (!insideBasePath && !hasConditionalRoutes) {
-      return false;
-    }
-
-    const headers = toHeaders(req.headers);
+    const buildId = manifest.buildId;
+    const i18n = manifest.i18n;
+    const pathnames = manifest.pathnames;
 
     const baseRoutes = {
       caseSensitive,
@@ -343,156 +291,224 @@ export async function isGuarded(
         }
       : baseRoutes;
 
-    const runResolveOnUrl = async (
-      candidateUrl: URL,
-      candidateBasePath: string,
-      candidateI18n: NextRoutingManifest["i18n"],
-      routesConfig: typeof baseRoutes,
-    ): Promise<boolean> => {
-      let ran = false;
-      const result = await resolveRoutes({
-        // Pass a copy so the original URL stays intact for the retry passes below, even if
-        // resolveRoutes rewrites the URL it receives.
-        url: new URL(candidateUrl.href),
-        buildId: manifest.buildId,
-        basePath: candidateBasePath,
-        i18n: candidateI18n ?? undefined,
-        headers,
-        requestBody: emptyBody(),
-        pathnames: manifest.pathnames,
-        routes: routesConfig,
-        invokeMiddleware: () => {
-          ran = true;
-          return Promise.resolve({});
-        },
-      });
-      return ran || Boolean(result.resolvedHeaders?.has(CONDITIONAL_ROUTE_SENTINEL_HEADER));
+    const outsideBasePathRoutes = {
+      ...taggedRoutes,
+      middlewareMatchers: [],
     };
 
-    // Outside basePath: middleware never runs, so evaluate with empty middlewareMatchers,
-    // empty basePath, and no i18n so only conditional `basePath: false` rules are matched
-    // via @next/routing without prepending basePath/defaultLocale or triggering middleware.
-    if (!insideBasePath) {
-      const outsideBasePathRoutes = {
-        ...taggedRoutes,
-        middlewareMatchers: [],
-      };
-      if (await runResolveOnUrl(parsedUrl, "", null, outsideBasePathRoutes)) {
-        return true;
-      }
-      if (decodedPathname !== parsedUrl.pathname) {
-        const decodedUrl = new URL(parsedUrl.toString());
-        decodedUrl.pathname = decodedPathname;
-        if (await runResolveOnUrl(decodedUrl, "", null, outsideBasePathRoutes)) {
+    return async (req: GuardRequestLike | null | undefined): Promise<boolean> => {
+      try {
+        if (!req || typeof req.url !== "string" || req.url.length === 0) {
           return true;
         }
-      }
-      return false;
-    }
 
-    // 1. Primary check via @next/routing resolveRoutes as-is.
-    if (await runResolveOnUrl(parsedUrl, basePath, manifest.i18n, taggedRoutes)) {
-      return true;
-    }
-
-    // 2. If percent-decoding changed the pathname (e.g. %2D, %5F), retry on decodedPathname.
-    if (decodedPathname !== parsedUrl.pathname) {
-      const decodedUrl = new URL(parsedUrl.toString());
-      decodedUrl.pathname = decodedPathname;
-      if (await runResolveOnUrl(decodedUrl, basePath, manifest.i18n, taggedRoutes)) {
-        return true;
-      }
-    }
-
-    // 3. Normalization pass for:
-    //    - /_next/data/<buildId>/<path>.json (since @next/routing runs shouldInvokeMiddlewareForRequest
-    //      before normalizeNextDataUrl, skips defaultLocale detection on /_next/data URLs, and skips
-    //      normalization when shouldNormalizeNextData is false)
-    //    - basePath + i18n locale prefix stripping (when middlewareMatchers do not have basePath/locale
-    //      pre-baked)
-    //    - trailing slash normalization (when beforeMiddleware does not already contain the slash redirect)
-    const afterBase = stripBasePath(decodedPathname, basePath, caseSensitive);
-    const { normalized: afterData, wasNextData } = normalizeNextDataPath(
-      afterBase,
-      manifest.buildId,
-    );
-    const { pathname: afterLocale, strippedLocale } = stripLocalePrefix(
-      afterData,
-      manifest.i18n?.locales,
-      caseSensitive,
-    );
-    const trimmedTrailing =
-      afterLocale.length > 1 && afterLocale.endsWith("/")
-        ? stripTrailingSlashes(afterLocale) || "/"
-        : afterLocale;
-
-    // 3a. BasePath-preserving candidates (e.g. normalized /_next/data URLs): evaluate with
-    // taggedRoutes so @next/routing applies i18n defaultLocale / domains and checks both
-    // middleware and conditional next.config rules without falsely stripping basePath into
-    // `basePath: false` rules.
-    if (wasNextData) {
-      const dataCandidates = new Set<string>();
-      const rebased = basePath
-        ? afterData === "/"
-          ? basePath
-          : `${basePath}${afterData}`
-        : afterData;
-      dataCandidates.add(rebased);
-      // Locale-only root data URL (e.g. `/docs/_next/data/<id>/en.json` -> `/docs/en`):
-      // also check with trailing slash so `trailingSlash: true` root rules match.
-      if (strippedLocale && afterLocale === "/" && !rebased.endsWith("/")) {
-        dataCandidates.add(`${rebased}/`);
-      }
-      for (const candidatePath of dataCandidates) {
-        const candidateUrl = new URL(parsedUrl.toString());
-        candidateUrl.pathname = candidatePath;
-        if (await runResolveOnUrl(candidateUrl, basePath, manifest.i18n, taggedRoutes)) {
+        const target = req.url;
+        // Enforce origin-form target: must start with single '/', no '\\'
+        if (!target.startsWith("/") || target.startsWith("//") || target.includes("\\")) {
           return true;
         }
-      }
-    }
 
-    // 3b. Stripped basePath/locale/trailing-slash candidates for middleware matchers only
-    // (use untagged baseRoutes so stripping basePath from e.g. `/docs/legacy` never matches
-    // a `basePath: false` conditional rule on `/legacy`).
-    if (hasMiddleware) {
-      const middlewareCandidates = new Set<string>();
-      if (afterLocale !== decodedPathname) {
-        middlewareCandidates.add(afterLocale);
-      }
-      if (trimmedTrailing !== decodedPathname) {
-        middlewareCandidates.add(trimmedTrailing);
-      }
-      if (wasNextData && basePath) {
-        const withBase = afterLocale === "/" ? basePath : `${basePath}${afterLocale}`;
-        middlewareCandidates.add(withBase);
-        if (manifest.i18n?.defaultLocale) {
-          const withBaseAndDefaultLocale =
-            afterLocale === "/"
-              ? `${basePath}/${manifest.i18n.defaultLocale}`
-              : `${basePath}/${manifest.i18n.defaultLocale}${afterLocale}`;
-          middlewareCandidates.add(withBaseAndDefaultLocale);
-        }
-      }
+        const rawHost = req.headers?.host;
+        const host = (Array.isArray(rawHost) ? rawHost[0] : rawHost)?.trim() || "localhost";
+        const parsedUrl = new URL(target, `http://${host}`);
 
-      for (const candidatePath of middlewareCandidates) {
-        const candidateUrl = new URL(parsedUrl.toString());
-        candidateUrl.pathname = candidatePath;
-        if (await runResolveOnUrl(candidateUrl, "", null, baseRoutes)) {
-          return true;
-        }
+        // Decode pathname upfront to catch invalid %-sequences (URIError -> catch -> true)
+        // and encoded '//' or '\' or null byte bypasses.
+        const decodedPathname = decodeURIComponent(parsedUrl.pathname);
         if (
-          basePath &&
-          pathHasPrefix(candidatePath, basePath, caseSensitive) &&
-          (await runResolveOnUrl(candidateUrl, basePath, manifest.i18n, baseRoutes))
+          !decodedPathname.startsWith("/") ||
+          decodedPathname.startsWith("//") ||
+          decodedPathname.includes("\\") ||
+          decodedPathname.includes("\0")
         ) {
           return true;
         }
-      }
-    }
 
-    return false;
+        if (!hasMiddleware && !hasConditionalRoutes) {
+          return false;
+        }
+
+        const insideBasePath =
+          !basePath ||
+          pathHasPrefix(parsedUrl.pathname, basePath, caseSensitive) ||
+          pathHasPrefix(decodedPathname, basePath, caseSensitive);
+
+        // If basePath is configured and the request does not start with basePath,
+        // Next.js does not invoke middleware; only conditional rules with `basePath: false`
+        // can match outside basePath.
+        if (!insideBasePath && !hasConditionalRoutes) {
+          return false;
+        }
+
+        const headers = toHeaders(req.headers);
+
+        const runResolveOnUrl = async (
+          candidateUrl: URL,
+          candidateBasePath: string,
+          candidateI18n: NextRoutingManifest["i18n"],
+          routesConfig: typeof baseRoutes,
+        ): Promise<boolean> => {
+          let ran = false;
+          const result = await resolveRoutes({
+            // Pass a copy so the original URL stays intact for the retry passes below, even if
+            // resolveRoutes rewrites the URL it receives.
+            url: new URL(candidateUrl.href),
+            buildId,
+            basePath: candidateBasePath,
+            i18n: candidateI18n ?? undefined,
+            headers,
+            requestBody: emptyBody(),
+            pathnames,
+            routes: routesConfig,
+            invokeMiddleware: () => {
+              ran = true;
+              return Promise.resolve({});
+            },
+          });
+          return ran || Boolean(result.resolvedHeaders?.has(CONDITIONAL_ROUTE_SENTINEL_HEADER));
+        };
+
+        // Outside basePath: middleware never runs, so evaluate with empty middlewareMatchers,
+        // empty basePath, and no i18n so only conditional `basePath: false` rules are matched
+        // via @next/routing without prepending basePath/defaultLocale or triggering middleware.
+        if (!insideBasePath) {
+          if (await runResolveOnUrl(parsedUrl, "", null, outsideBasePathRoutes)) {
+            return true;
+          }
+          if (decodedPathname !== parsedUrl.pathname) {
+            const decodedUrl = new URL(parsedUrl.toString());
+            decodedUrl.pathname = decodedPathname;
+            if (await runResolveOnUrl(decodedUrl, "", null, outsideBasePathRoutes)) {
+              return true;
+            }
+          }
+          return false;
+        }
+
+        // 1. Primary check via @next/routing resolveRoutes as-is.
+        if (await runResolveOnUrl(parsedUrl, basePath, i18n, taggedRoutes)) {
+          return true;
+        }
+
+        // 2. If percent-decoding changed the pathname (e.g. %2D, %5F), retry on decodedPathname.
+        if (decodedPathname !== parsedUrl.pathname) {
+          const decodedUrl = new URL(parsedUrl.toString());
+          decodedUrl.pathname = decodedPathname;
+          if (await runResolveOnUrl(decodedUrl, basePath, i18n, taggedRoutes)) {
+            return true;
+          }
+        }
+
+        // 3. Normalization pass for:
+        //    - /_next/data/<buildId>/<path>.json (since @next/routing runs shouldInvokeMiddlewareForRequest
+        //      before normalizeNextDataUrl, skips defaultLocale detection on /_next/data URLs, and skips
+        //      normalization when shouldNormalizeNextData is false)
+        //    - basePath + i18n locale prefix stripping (when middlewareMatchers do not have basePath/locale
+        //      pre-baked)
+        //    - trailing slash normalization (when beforeMiddleware does not already contain the slash redirect)
+        const afterBase = stripBasePath(decodedPathname, basePath, caseSensitive);
+        const { normalized: afterData, wasNextData } = normalizeNextDataPath(afterBase, buildId);
+        const afterLocale = stripLocalePrefix(afterData, i18n?.locales, caseSensitive);
+        const trimmedTrailing =
+          afterLocale.length > 1 && afterLocale.endsWith("/")
+            ? stripTrailingSlashes(afterLocale) || "/"
+            : afterLocale;
+
+        // 3a. BasePath-preserving candidates (e.g. normalized /_next/data URLs): evaluate with
+        // taggedRoutes so @next/routing applies i18n defaultLocale / domains and checks both
+        // middleware and conditional next.config rules without falsely stripping basePath into
+        // `basePath: false` rules.
+        if (wasNextData) {
+          const dataCandidates = new Set<string>();
+          const rebased = basePath
+            ? afterData === "/"
+              ? basePath
+              : `${basePath}${afterData}`
+            : afterData;
+          dataCandidates.add(rebased);
+          // Also check with trailing slash so `trailingSlash: true` apps (where Next's internal
+          // 308 redirect matches non-trailing paths like `/pricing` or `/docs` and exits early
+          // before `beforeFiles`/`afterFiles`/`fallback`) still evaluate downstream rules.
+          if (!rebased.endsWith("/")) {
+            dataCandidates.add(`${rebased}/`);
+          }
+          for (const candidatePath of dataCandidates) {
+            const candidateUrl = new URL(parsedUrl.toString());
+            candidateUrl.pathname = candidatePath;
+            if (await runResolveOnUrl(candidateUrl, basePath, i18n, taggedRoutes)) {
+              return true;
+            }
+          }
+        }
+
+        // 3b. Stripped basePath/locale/trailing-slash candidates for middleware matchers only
+        // (use untagged baseRoutes so stripping basePath from e.g. `/docs/legacy` never matches
+        // a `basePath: false` conditional rule on `/legacy`).
+        if (hasMiddleware) {
+          const middlewareCandidates = new Set<string>();
+          if (afterLocale !== decodedPathname) {
+            middlewareCandidates.add(afterLocale);
+          }
+          if (trimmedTrailing !== decodedPathname) {
+            middlewareCandidates.add(trimmedTrailing);
+          }
+          if (wasNextData && basePath) {
+            const withBase = afterLocale === "/" ? basePath : `${basePath}${afterLocale}`;
+            middlewareCandidates.add(withBase);
+            if (i18n?.defaultLocale) {
+              const withBaseAndDefaultLocale =
+                afterLocale === "/"
+                  ? `${basePath}/${i18n.defaultLocale}`
+                  : `${basePath}/${i18n.defaultLocale}${afterLocale}`;
+              middlewareCandidates.add(withBaseAndDefaultLocale);
+            }
+          }
+
+          for (const candidatePath of middlewareCandidates) {
+            const candidateUrl = new URL(parsedUrl.toString());
+            candidateUrl.pathname = candidatePath;
+            if (await runResolveOnUrl(candidateUrl, "", null, baseRoutes)) {
+              return true;
+            }
+            if (
+              basePath &&
+              pathHasPrefix(candidatePath, basePath, caseSensitive) &&
+              (await runResolveOnUrl(candidateUrl, basePath, i18n, baseRoutes))
+            ) {
+              return true;
+            }
+          }
+        }
+
+        return false;
+      } catch {
+        return true;
+      }
+    };
   } catch {
-    return true;
+    return () => Promise.resolve(true);
   }
+}
+
+/**
+ * Determines whether Next.js could invoke `proxy.ts` / `middleware.ts` or apply a conditional
+ * (`has`/`missing`) `next.config` header, redirect, or rewrite for the given request.
+ *
+ * Delegates route matching, `i18n`, `basePath`, and rewrite chaining to `@next/routing`'s
+ * `resolveRoutes` (Next.js's own routing engine).
+ *
+ * Fails closed (`true`) on:
+ * - broken or invalid manifest
+ * - missing or non-origin-form `req.url` (`http://...`, `//...`, `\...`)
+ * - invalid percent-encoding or encoded `//` / `\`
+ * - `undefined` `middlewareMatchers` (match-all in `@next/routing`)
+ * - any request matching a conditional `has`/`missing` header, redirect, or rewrite
+ *   (regardless of whether the condition holds at request time)
+ * - any exception thrown during route resolution
+ */
+export async function isGuarded(
+  req: GuardRequestLike | null | undefined,
+  manifest: NextRoutingManifest,
+): Promise<boolean> {
+  return createGuardEvaluator(manifest)(req);
 }
