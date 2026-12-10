@@ -404,6 +404,15 @@ describe("serve.js — (a) isGuarded URL corpus", () => {
     );
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     assert.strictEqual(await isGuarded({ url: "/about" }, {} as any), true);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    assert.strictEqual(countConditionalConfigRoutes(null as any), 0);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    assert.strictEqual(countConditionalConfigRoutes({} as any), 0);
+    assert.strictEqual(
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      countConditionalConfigRoutes({ routing: {} } as any),
+      0,
+    );
 
     const badRegexManifest = createBaseManifest({
       routing: {

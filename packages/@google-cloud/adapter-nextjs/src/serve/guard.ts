@@ -102,11 +102,17 @@ export function isConditionalRoute(route: NextRoutingRoute): boolean {
  * (headers and redirects), `beforeFiles`, `afterFiles`, and `fallback` rewrites.
  */
 export function countConditionalConfigRoutes(manifest: NextRoutingManifest): number {
-  const r = manifest.routing;
+  const r = manifest?.routing;
+  if (!r || typeof r !== "object") {
+    return 0;
+  }
   let count = 0;
   for (const phase of [r.beforeMiddleware, r.beforeFiles, r.afterFiles, r.fallback]) {
+    if (!Array.isArray(phase)) {
+      continue;
+    }
     for (const route of phase) {
-      if (isConditionalRoute(route)) {
+      if (route && isConditionalRoute(route)) {
         count++;
       }
     }
