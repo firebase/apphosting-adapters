@@ -22,6 +22,22 @@ describe("resolveImageEntrypoint", () => {
   });
 });
 
+describe("servesPrerenderedRedirects", () => {
+  it("leaves redirects to @astrojs/node 9.5 and later", async () => {
+    const { servesPrerenderedRedirects } = await importUtils;
+    assert.equal(servesPrerenderedRedirects("9.5.0"), true);
+    assert.equal(servesPrerenderedRedirects("10.0.0"), true);
+    assert.equal(servesPrerenderedRedirects("11.1.14"), true);
+  });
+
+  it("keeps the build's redirect pages for older or unknown @astrojs/node versions", async () => {
+    const { servesPrerenderedRedirects } = await importUtils;
+    assert.equal(servesPrerenderedRedirects("9.4.6"), false);
+    assert.equal(servesPrerenderedRedirects("9.5.0-beta.1"), false);
+    assert.equal(servesPrerenderedRedirects(undefined), false);
+  });
+});
+
 describe("createConfigPlugin", () => {
   const config = { mode: "standalone", host: true, port: 4321 } as Options;
 

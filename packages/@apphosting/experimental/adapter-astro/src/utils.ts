@@ -1,12 +1,13 @@
 import { createRequire } from "module";
 import fsExtra from "fs-extra";
+import semVer from "semver";
 import type { AstroAdapterFeatureMap } from "astro";
 import type { Options } from "./types.js";
 
 const { readFileSync } = fsExtra;
 
 export const ASTRO_PACKAGE_NAME = "astro";
-const ASTROJS_NODE_PACKAGE_NAME = "@astrojs/node";
+export const ASTROJS_NODE_PACKAGE_NAME = "@astrojs/node";
 // The `@astrojs/node` major that replaced the adapter `args` config with the virtual config module.
 const VIRTUAL_CONFIG_MIN_MAJOR = 10;
 // `@astrojs/node`'s own default, applied here because its server reads this from the virtual config.
@@ -69,6 +70,19 @@ export function usesVirtualConfig(): boolean {
   const version = getPackageVersion(ASTROJS_NODE_PACKAGE_NAME);
   if (!version) return false;
   return Number.parseInt(version, 10) >= VIRTUAL_CONFIG_MIN_MAJOR;
+}
+
+/**
+ * Determines whether `@astrojs/node` serves prerendered redirect routes from its server, with their status
+ * codes. Older versions only have the meta refresh pages the build writes for them.
+ * @param version The installed `@astrojs/node` version, if known.
+ * @return Whether the build can leave configured redirects to the server.
+ */
+export function servesPrerenderedRedirects(version: string | undefined): boolean {
+  if (!version) return false;
+  // `@astrojs/node` 9.5.0 started serving them.
+  // See: https://github.com/withastro/astro/commit/62ec8ea14a42c1dba81f68c50e987b111fabcce5
+  return semVer.satisfies(version, ">=9.5.0");
 }
 
 /** The `virtual:astro-node:config` Vite plugin, narrowed to the hooks this adapter defines. */

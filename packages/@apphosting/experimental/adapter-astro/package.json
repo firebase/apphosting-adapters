@@ -32,6 +32,7 @@
     "dependencies": {
       "fs-extra": "^11.2.0",
       "send": "^0.18.0",
+      "semver": "^7.7.3",
       "server-destroy": "^1.0.1",
       "yaml": "^2.6.1",
       "@apphosting/common": "*"
