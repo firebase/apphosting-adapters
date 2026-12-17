@@ -12,7 +12,9 @@ import {
   createConfigPlugin,
   getPackageVersion,
   resolveImageEntrypoint,
+  servesPrerenderedRedirects,
   ASTRO_PACKAGE_NAME,
+  ASTROJS_NODE_PACKAGE_NAME,
   SUPPORTED_ASTRO_FEATURES,
   usesVirtualConfig,
 } from "./utils.js";
@@ -62,6 +64,11 @@ export default function createIntegration(userOptions: UserOptions): AstroIntegr
     hooks: {
       "astro:config:setup": ({ updateConfig, config, command }) => {
         updateConfig({
+          build: {
+            redirects:
+              config.build.redirects &&
+              !servesPrerenderedRedirects(getPackageVersion(ASTROJS_NODE_PACKAGE_NAME)),
+          },
           image: {
             endpoint: {
               route: config.image.endpoint?.route,
