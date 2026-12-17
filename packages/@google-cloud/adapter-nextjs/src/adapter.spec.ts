@@ -139,6 +139,13 @@ describe("@google-cloud/adapter-nextjs", () => {
       assert.strictEqual(cjsLoaded.name, "@google-cloud/adapter-nextjs");
       assert.strictEqual(cjsLoaded.default.name, "@google-cloud/adapter-nextjs");
     });
+
+    it("keeps ADAPTER_VERSION synchronized with package.json", () => {
+      const pkg = JSON.parse(
+        fs.readFileSync(path.resolve(__dirname, "..", "package.json"), "utf8"),
+      ) as { version: string };
+      assert.strictEqual(ADAPTER_VERSION, pkg.version);
+    });
   });
 
   describe("semver & version gate", () => {

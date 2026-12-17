@@ -1,9 +1,23 @@
+import * as fs from "fs";
 import * as path from "path";
 import type { BundleYamlV2, NextOutputMode } from "../contracts";
 import { posixJoin, validateContainedSubpath, validateRepoRelativePath } from "../adapter/paths";
 
+function readAdapterVersion(): string {
+  try {
+    const pkgPath = path.resolve(__dirname, "..", "..", "package.json");
+    const parsed = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as { version?: unknown };
+    if (typeof parsed?.version === "string" && parsed.version.trim().length > 0) {
+      return parsed.version.trim();
+    }
+  } catch {
+    // Fall back to the package release version if package.json cannot be read.
+  }
+  return "0.1.1";
+}
+
 export const ADAPTER_PACKAGE_NAME = "@google-cloud/adapter-nextjs";
-export const ADAPTER_VERSION = "0.1.0";
+export const ADAPTER_VERSION = readAdapterVersion();
 export const RUNTIME_MANIFEST_REL_PATH = ".cloudrun/next-routing.json";
 
 export interface BuildBundlePathsInput {
