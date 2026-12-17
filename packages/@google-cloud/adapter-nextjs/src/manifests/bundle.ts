@@ -3,7 +3,7 @@ import type { BundleYamlV2, NextOutputMode } from "../contracts";
 import { posixJoin, validateContainedSubpath, validateRepoRelativePath } from "../adapter/paths";
 
 export const ADAPTER_PACKAGE_NAME = "@google-cloud/adapter-nextjs";
-export const ADAPTER_VERSION = "0.1.0";
+export const ADAPTER_VERSION = "0.1.1";
 export const RUNTIME_MANIFEST_REL_PATH = ".cloudrun/next-routing.json";
 
 export interface BuildBundlePathsInput {

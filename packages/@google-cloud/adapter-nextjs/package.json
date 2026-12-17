@@ -1,6 +1,6 @@
 {
   "name": "@google-cloud/adapter-nextjs",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Google Cloud Run deployment adapter for Next.js",
   "type": "commonjs",
   "main": "dist/index.js",
