@@ -148,7 +148,7 @@ export function loadMiddlewareManifest(
  * Next.js 16's proxy, is listed here instead of in the middleware manifest.
  * @param standalonePath The path to the standalone directory.
  * @param distDir The path to the dist directory.
- * @return The functions config manifest, or undefined if the build did not emit one.
+ * @return The functions config manifest, or undefined if it is absent from the standalone output (e.g. Next.js < 15.2).
  */
 export function loadFunctionsConfigManifest(
   standalonePath: string,
