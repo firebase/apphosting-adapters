@@ -26,7 +26,7 @@ Writes four files under `<repoRoot>/.cloudrun/` (`bundle.yaml` is written last v
 | File                          | Description                                                                                                                                                                           |
 | :---------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `.cloudrun/package.json`      | `{"type": "commonjs"}` — ensures Node treats `.cloudrun/serve.js` as CommonJS even when the repository root `package.json` sets `"type": "module"`.                                   |
-| `.cloudrun/serve.js`          | Pre-bundled CommonJS entry point (includes `@next/routing`) that starts Next's server and keeps responses for routes that `proxy.ts` / `middleware.ts` runs on out of shared caches. |
+| `.cloudrun/serve.js`          | Pre-bundled CommonJS entry point (includes `@next/routing`) that starts Next's server and keeps responses for routes that `proxy.ts` / `middleware.ts` or conditional (`has`/`missing`) `next.config` rules match out of shared caches. |
 | `.cloudrun/next-routing.json` | Version 1 routing manifest consumed by `.cloudrun/serve.js` at runtime.                                                                                                               |
 | `.cloudrun/bundle.yaml`       | Version `v2` Cloud Run web bundle manifest consumed by the `webbundle` buildpack, which prunes the image and sets the start command.                                                 |
 
@@ -90,7 +90,7 @@ outputFiles:
 ### `.cloudrun/next-routing.json` (`NextRoutingManifest` v1)
 
 - Contains `version: 1`, `nextVersion`, `adapterVersion`, `buildId`, `outputMode`, `projectDir`, `distDir`, `serverDir`, `basePath`, `i18n`, `routing`, `pathnames`, `middleware`, `routes`, `prerenders`, and `edgeOutputs`.
-- **Fail-closed middleware matching**: Strips `has` and `missing` conditions from `routing.middlewareMatchers` and `middleware.matchers`, so `serve.js` treats every path a conditional `proxy.ts` / `middleware.ts` matcher could run on as protected.
+- **Fail-closed middleware and conditional route matching**: Strips `has` and `missing` conditions from `routing.middlewareMatchers` and `middleware.matchers`, and `serve.js` evaluates conditional (`has`/`missing`) `next.config` headers, redirects, and rewrites (`beforeFiles`, `afterFiles`, `fallback`) through `@next/routing` (`resolveRoutes`) with conditions stripped so matching paths are guarded regardless of whether the condition holds at request time.
 - **Secret scrubbing**: Never copies `prerenderManifest.preview` secrets (`previewModeId`, `previewModeSigningKey`, `previewModeEncryptionKey`), `bypassToken`, or internal `x-prerender-revalidate` / `__prerender_bypass` conditions.
 - **Size discipline**: Drops internal `.rsc` and `.segments/*` flight duplicates from `routes`, `prerenders`, and `pathnames`, and `/_next/static/*` chunk entries from `routes` and `pathnames`.
 
