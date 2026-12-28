@@ -74,15 +74,22 @@ export function usesVirtualConfig(): boolean {
 
 /**
  * Determines whether `@astrojs/node` serves prerendered redirect routes from its server, with their status
- * codes. Older versions only have the meta refresh pages the build writes for them.
- * @param version The installed `@astrojs/node` version, if known.
+ * codes. That needs `@astrojs/node` >=9.5.0 and `astro` >=5.14.5, which keeps these routes in the server
+ * manifest. Older versions only have the meta refresh pages the build writes for them.
+ * @param astroVersion The installed `astro` version, if known.
+ * @param astroNodeVersion The installed `@astrojs/node` version, if known.
  * @return Whether the build can leave configured redirects to the server.
  */
-export function servesPrerenderedRedirects(version: string | undefined): boolean {
-  if (!version) return false;
-  // `@astrojs/node` 9.5.0 started serving them.
+export function servesPrerenderedRedirects(
+  astroVersion: string | undefined,
+  astroNodeVersion: string | undefined,
+): boolean {
+  if (typeof astroVersion !== "string" || typeof astroNodeVersion !== "string") return false;
+  // `astro` 5.14.5 and `@astrojs/node` 9.5.0 started serving them.
   // See: https://github.com/withastro/astro/commit/62ec8ea14a42c1dba81f68c50e987b111fabcce5
-  return semVer.satisfies(version, ">=9.5.0");
+  return (
+    semVer.satisfies(astroVersion, ">=5.14.5") && semVer.satisfies(astroNodeVersion, ">=9.5.0")
+  );
 }
 
 /** The `virtual:astro-node:config` Vite plugin, narrowed to the hooks this adapter defines. */

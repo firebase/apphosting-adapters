@@ -67,7 +67,10 @@ export default function createIntegration(userOptions: UserOptions): AstroIntegr
           build: {
             redirects:
               config.build.redirects &&
-              !servesPrerenderedRedirects(getPackageVersion(ASTROJS_NODE_PACKAGE_NAME)),
+              !servesPrerenderedRedirects(
+                getPackageVersion(ASTRO_PACKAGE_NAME),
+                getPackageVersion(ASTROJS_NODE_PACKAGE_NAME),
+              ),
           },
           image: {
             endpoint: {
