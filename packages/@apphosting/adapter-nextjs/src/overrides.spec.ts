@@ -291,18 +291,43 @@ describe("next config overrides", () => {
     },
     // Next.js picks the root's locale from Accept-Language and the NEXT_LOCALE cookie.
     // See: https://github.com/vercel/next.js/blob/54b876b6b161b0ecda19562eb264bec637e60d6d/packages/next/src/shared/lib/i18n/get-locale-redirect.ts#L70-L81
-    // Header rules then see the root as its default locale, e.g. "/" as "/en".
+    // Header rules then see the root as its default locale, e.g. "/" as "/en", so this rule
+    // also matches an explicit "/en", and "/_next/data/<buildId>/en.json" when middleware
+    // exists.
     // See: https://github.com/vercel/next.js/blob/54b876b6b161b0ecda19562eb264bec637e60d6d/packages/next/src/server/lib/router-utils/resolve-routes.ts#L249-L262
+    // The last matching rule's Vary wins, so the user's Vary values are kept in ours.
+    // See: https://github.com/vercel/next.js/blob/54b876b6b161b0ecda19562eb264bec637e60d6d/packages/next/src/server/lib/router-utils/resolve-routes.ts#L851-L858
+    // App Router pages overwrite Vary before Next.js 15.2 and from 15.5, so on those versions
+    // this only covers a Pages Router root.
+    // See: https://github.com/vercel/next.js/blob/54b876b6b161b0ecda19562eb264bec637e60d6d/packages/next/src/build/templates/app-page-runtime.ts#L809-L813
     ...(config.i18n && config.i18n.localeDetection !== false
       ? {
-          headers: async () => [
-            ...((await config.headers?.()) ?? []),
-            {
-              source: "/" + config.i18n.defaultLocale,
-              locale: false,
-              headers: [{ key: "Vary", value: "Accept-Language, Cookie" }],
-            },
-          ],
+          headers: async () => {
+            const headers = (await config.headers?.()) ?? [];
+            const vary = [
+              "Accept-Language",
+              "Cookie",
+              ...headers
+                .flatMap((rule) => rule.headers)
+                .filter((header) => header.key.toLowerCase() === "vary")
+                .flatMap((header) => header.value.split(",")),
+            ]
+              .map((value) => value.trim())
+              .filter(Boolean)
+              .filter(
+                (value, index, values) =>
+                  values.findIndex((other) => other.toLowerCase() === value.toLowerCase()) === index,
+              )
+              .join(", ");
+            return [
+              ...headers,
+              {
+                source: "/" + config.i18n.defaultLocale,
+                locale: false,
+                headers: [{ key: "Vary", value: vary }],
+              },
+            ];
+          },
         }
       : {}),
   });
@@ -523,6 +548,30 @@ describe("next config overrides", () => {
       { source: "/:path*", headers: [{ key: "x-custom-header", value: "kept" }] },
       { source: "/en", locale: false, headers: varyHeaders },
     ]);
+  });
+
+  it("should keep the user's Vary values on the root", async () => {
+    const { overrideNextConfig } = await importOverrides;
+    fs.writeFileSync(
+      path.join(tmpDir, "next.config.mjs"),
+      `export default {
+        i18n: { locales: ["en", "fr"], defaultLocale: "en" },
+        async headers() {
+          return [
+            { source: "/:path*", headers: [{ key: "Vary", value: "Origin, cookie" }] },
+            { source: "/api/:path*", headers: [{ key: "vary", value: "X-Api-Version" }] },
+          ];
+        },
+      };`,
+    );
+    await overrideNextConfig(tmpDir, "next.config.mjs");
+
+    const headers = await loadGeneratedHeaders(path.join(tmpDir, "next.config.mjs"));
+    assert.deepStrictEqual(headers?.at(-1), {
+      source: "/en",
+      locale: false,
+      headers: [{ key: "Vary", value: "Accept-Language, Cookie, Origin, X-Api-Version" }],
+    });
   });
 
   it("should not add Vary without i18n locale detection", async () => {

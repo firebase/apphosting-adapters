@@ -127,7 +127,7 @@ describe("next.config override", () => {
     }
   });
 
-  it("should vary the root on Accept-Language and Cookie with i18n", async function () {
+  it("should vary the root on Accept-Language and Cookie with i18n, keeping other values", async function () {
     if (!scenario.includes("with-i18n-locale-detection")) {
       // eslint-disable-next-line @typescript-eslint/no-invalid-this
       this.skip();
@@ -137,7 +137,9 @@ describe("next.config override", () => {
     assert.ok(response.ok);
     const vary = response.headers.get("vary")?.toLowerCase() ?? "";
     assert.ok(
-      vary.includes("accept-language") && vary.includes("cookie"),
+      ["accept-language", "cookie", "origin", "accept-encoding"].every((value) =>
+        vary.includes(value),
+      ),
       `Root vary header is ${response.headers.get("vary")}`,
     );
   });
@@ -154,6 +156,22 @@ describe("next.config override", () => {
     });
     assert.equal(response.status, 307);
     assert.equal(response.headers.get("location"), "/fr");
+    assert.equal(response.headers.get("cache-control"), null);
+  });
+
+  it("should redirect the root to the NEXT_LOCALE cookie's locale with i18n", async function () {
+    if (!scenario.includes("with-i18n-locale-detection")) {
+      // eslint-disable-next-line @typescript-eslint/no-invalid-this
+      this.skip();
+    }
+
+    const response = await fetch(host, {
+      headers: { "accept-language": "en", cookie: "NEXT_LOCALE=fr" },
+      redirect: "manual",
+    });
+    assert.equal(response.status, 307);
+    assert.equal(response.headers.get("location"), "/fr");
+    assert.equal(response.headers.get("cache-control"), null);
   });
 
   it("should not vary other locales on Accept-Language with i18n", async function () {

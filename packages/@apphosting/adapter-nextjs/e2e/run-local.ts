@@ -112,7 +112,13 @@ const scenarios: Scenario[] = [
           i18n: { locales: ["en", "fr"], defaultLocale: "en" },
           async headers() {
             return [
-              { source: "/:path*", headers: [{ key: "x-custom-header", value: "mjs-config-value" }] },
+              {
+                source: "/:path*",
+                headers: [
+                  { key: "x-custom-header", value: "mjs-config-value" },
+                  { key: "Vary", value: "Origin" },
+                ],
+              },
             ];
           },
         };`,
