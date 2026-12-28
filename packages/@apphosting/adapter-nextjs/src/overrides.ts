@@ -75,8 +75,8 @@ export async function overrideNextConfig(projectRoot: string, nextConfigFileName
  * Current overrides include:
  * - images.unoptimized = true, unless user explicitly sets images.unoptimized to false or
  * is using a custom image loader.
- * - Vary: Accept-Language, Cookie on the root when i18n locale detection is on, so the CDN
- * doesn't serve one locale's cached root to every visitor.
+ * - Cache-Control: private and Vary: Accept-Language, Cookie on the root when i18n locale
+ * detection is on, so the CDN doesn't serve one locale's cached root to every visitor.
  * @param importStatement The import statement for the original config.
  * @param fileExtension The file extension of the original config. Use ".js", ".mjs", ".ts", or ".mts"
  * @return The custom Next.js config.
@@ -98,15 +98,17 @@ function getCustomNextConfig(importStatement: string, fileExtension: string) {
     },
     // Next.js picks the root's locale from Accept-Language and the NEXT_LOCALE cookie.
     // See: https://github.com/vercel/next.js/blob/54b876b6b161b0ecda19562eb264bec637e60d6d/packages/next/src/shared/lib/i18n/get-locale-redirect.ts#L70-L81
-    // Header rules then see the root as its default locale, e.g. "/" as "/en", so this rule
-    // also matches an explicit "/en", and "/_next/data/<buildId>/en.json" when middleware
-    // exists.
+    // Header rules then see the root as its default locale, e.g. "/" as "/en", so these
+    // rules also match an explicit "/en", and "/_next/data/<buildId>/en.json" when middleware
+    // exists. An i18n domain's root is seen as that domain's default locale.
     // See: https://github.com/vercel/next.js/blob/54b876b6b161b0ecda19562eb264bec637e60d6d/packages/next/src/server/lib/router-utils/resolve-routes.ts#L249-L262
     // The last matching rule's Vary wins, so the user's Vary values are kept in ours.
     // See: https://github.com/vercel/next.js/blob/54b876b6b161b0ecda19562eb264bec637e60d6d/packages/next/src/server/lib/router-utils/resolve-routes.ts#L851-L858
-    // App Router pages overwrite Vary before Next.js 15.2 and from 15.5, so on those versions
-    // this only covers a Pages Router root.
+    // App Router pages overwrite Vary before Next.js 15.2 and from 15.5, so Cache-Control keeps
+    // those out of the CDN. Before 14.2.10 they overwrite both, so an App Router root is still
+    // cached there. Cache-Control goes first so that the user's own value wins.
     // See: https://github.com/vercel/next.js/blob/54b876b6b161b0ecda19562eb264bec637e60d6d/packages/next/src/build/templates/app-page-runtime.ts#L809-L813
+    // See: https://firebase.google.com/docs/app-hosting/optimize-cache
     ...(config.i18n && config.i18n.localeDetection !== false
       ? {
           headers: async () => {
@@ -126,13 +128,21 @@ function getCustomNextConfig(importStatement: string, fileExtension: string) {
                   values.findIndex((other) => other.toLowerCase() === value.toLowerCase()) === index,
               )
               .join(", ");
-            return [
-              ...headers,
-              {
-                source: "/" + config.i18n.defaultLocale,
+            const roots = [
+              { source: "/" + config.i18n.defaultLocale, locale: false },
+              ...(config.i18n.domains ?? []).map(({ domain, defaultLocale }) => ({
+                source: "/" + defaultLocale,
                 locale: false,
-                headers: [{ key: "Vary", value: vary }],
-              },
+                has: [{ type: "host", value: domain.split(":")[0].toLowerCase().replaceAll(".", "[.]") }],
+              })),
+            ];
+            return [
+              ...roots.map((root) => ({
+                ...root,
+                headers: [{ key: "Cache-Control", value: "private" }],
+              })),
+              ...headers,
+              ...roots.map((root) => ({ ...root, headers: [{ key: "Vary", value: vary }] })),
             ];
           },
         }

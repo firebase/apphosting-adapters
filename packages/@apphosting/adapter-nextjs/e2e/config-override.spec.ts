@@ -127,7 +127,7 @@ describe("next.config override", () => {
     }
   });
 
-  it("should vary the root on Accept-Language and Cookie with i18n, keeping other values", async function () {
+  it("should keep the root out of the CDN with i18n, keeping other Vary values", async function () {
     if (!scenario.includes("with-i18n-locale-detection")) {
       // eslint-disable-next-line @typescript-eslint/no-invalid-this
       this.skip();
@@ -142,6 +142,7 @@ describe("next.config override", () => {
       ),
       `Root vary header is ${response.headers.get("vary")}`,
     );
+    assert.equal(response.headers.get("cache-control"), "private");
   });
 
   it("should still redirect the root to the detected locale with i18n", async function () {
@@ -174,7 +175,7 @@ describe("next.config override", () => {
     assert.equal(response.headers.get("cache-control"), null);
   });
 
-  it("should not vary other locales on Accept-Language with i18n", async function () {
+  it("should keep other locales cacheable with i18n", async function () {
     if (!scenario.includes("with-i18n-locale-detection")) {
       // eslint-disable-next-line @typescript-eslint/no-invalid-this
       this.skip();
@@ -186,6 +187,7 @@ describe("next.config override", () => {
       !response.headers.get("vary")?.toLowerCase().includes("accept-language"),
       `/fr vary header is ${response.headers.get("vary")}`,
     );
+    assert.ok(response.headers.get("cache-control")?.includes("s-maxage"));
   });
 
   it("should not override images.unoptimized if user explicitly defines configs", async function () {

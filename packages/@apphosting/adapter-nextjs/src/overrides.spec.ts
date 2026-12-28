@@ -291,15 +291,17 @@ describe("next config overrides", () => {
     },
     // Next.js picks the root's locale from Accept-Language and the NEXT_LOCALE cookie.
     // See: https://github.com/vercel/next.js/blob/54b876b6b161b0ecda19562eb264bec637e60d6d/packages/next/src/shared/lib/i18n/get-locale-redirect.ts#L70-L81
-    // Header rules then see the root as its default locale, e.g. "/" as "/en", so this rule
-    // also matches an explicit "/en", and "/_next/data/<buildId>/en.json" when middleware
-    // exists.
+    // Header rules then see the root as its default locale, e.g. "/" as "/en", so these
+    // rules also match an explicit "/en", and "/_next/data/<buildId>/en.json" when middleware
+    // exists. An i18n domain's root is seen as that domain's default locale.
     // See: https://github.com/vercel/next.js/blob/54b876b6b161b0ecda19562eb264bec637e60d6d/packages/next/src/server/lib/router-utils/resolve-routes.ts#L249-L262
     // The last matching rule's Vary wins, so the user's Vary values are kept in ours.
     // See: https://github.com/vercel/next.js/blob/54b876b6b161b0ecda19562eb264bec637e60d6d/packages/next/src/server/lib/router-utils/resolve-routes.ts#L851-L858
-    // App Router pages overwrite Vary before Next.js 15.2 and from 15.5, so on those versions
-    // this only covers a Pages Router root.
+    // App Router pages overwrite Vary before Next.js 15.2 and from 15.5, so Cache-Control keeps
+    // those out of the CDN. Before 14.2.10 they overwrite both, so an App Router root is still
+    // cached there. Cache-Control goes first so that the user's own value wins.
     // See: https://github.com/vercel/next.js/blob/54b876b6b161b0ecda19562eb264bec637e60d6d/packages/next/src/build/templates/app-page-runtime.ts#L809-L813
+    // See: https://firebase.google.com/docs/app-hosting/optimize-cache
     ...(config.i18n && config.i18n.localeDetection !== false
       ? {
           headers: async () => {
@@ -319,13 +321,21 @@ describe("next config overrides", () => {
                   values.findIndex((other) => other.toLowerCase() === value.toLowerCase()) === index,
               )
               .join(", ");
-            return [
-              ...headers,
-              {
-                source: "/" + config.i18n.defaultLocale,
+            const roots = [
+              { source: "/" + config.i18n.defaultLocale, locale: false },
+              ...(config.i18n.domains ?? []).map(({ domain, defaultLocale }) => ({
+                source: "/" + defaultLocale,
                 locale: false,
-                headers: [{ key: "Vary", value: vary }],
-              },
+                has: [{ type: "host", value: domain.split(":")[0].toLowerCase().replaceAll(".", "[.]") }],
+              })),
+            ];
+            return [
+              ...roots.map((root) => ({
+                ...root,
+                headers: [{ key: "Cache-Control", value: "private" }],
+              })),
+              ...headers,
+              ...roots.map((root) => ({ ...root, headers: [{ key: "Vary", value: vary }] })),
             ];
           },
         }
@@ -529,9 +539,10 @@ describe("next config overrides", () => {
     assert.strictEqual(nextConfigFiles.length, 0, "No next.config files should exist");
   });
 
+  const cacheControlHeaders = [{ key: "Cache-Control", value: "private" }];
   const varyHeaders = [{ key: "Vary", value: "Accept-Language, Cookie" }];
 
-  it("should add Vary to the root when i18n locale detection is on", async () => {
+  it("should keep the root out of the CDN when i18n locale detection is on", async () => {
     const { overrideNextConfig } = await importOverrides;
     fs.writeFileSync(
       path.join(tmpDir, "next.config.mjs"),
@@ -545,8 +556,32 @@ describe("next config overrides", () => {
     await overrideNextConfig(tmpDir, "next.config.mjs");
 
     assert.deepStrictEqual(await loadGeneratedHeaders(path.join(tmpDir, "next.config.mjs")), [
+      { source: "/en", locale: false, headers: cacheControlHeaders },
       { source: "/:path*", headers: [{ key: "x-custom-header", value: "kept" }] },
       { source: "/en", locale: false, headers: varyHeaders },
+    ]);
+  });
+
+  it("should keep each i18n domain's root out of the CDN on that domain only", async () => {
+    const { overrideNextConfig } = await importOverrides;
+    fs.writeFileSync(
+      path.join(tmpDir, "next.config.mjs"),
+      `export default {
+        i18n: {
+          locales: ["en", "fr"],
+          defaultLocale: "en",
+          domains: [{ domain: "Example.fr:3000", defaultLocale: "fr" }],
+        },
+      };`,
+    );
+    await overrideNextConfig(tmpDir, "next.config.mjs");
+
+    const has = [{ type: "host", value: "example[.]fr" }];
+    assert.deepStrictEqual(await loadGeneratedHeaders(path.join(tmpDir, "next.config.mjs")), [
+      { source: "/en", locale: false, headers: cacheControlHeaders },
+      { source: "/fr", locale: false, has, headers: cacheControlHeaders },
+      { source: "/en", locale: false, headers: varyHeaders },
+      { source: "/fr", locale: false, has, headers: varyHeaders },
     ]);
   });
 
@@ -574,7 +609,7 @@ describe("next config overrides", () => {
     });
   });
 
-  it("should not add Vary without i18n locale detection", async () => {
+  it("should not add headers without i18n locale detection", async () => {
     const { overrideNextConfig } = await importOverrides;
     const configs = {
       "no-i18n": "export default {};",
