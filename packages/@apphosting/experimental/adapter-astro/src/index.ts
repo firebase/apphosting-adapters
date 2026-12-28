@@ -23,8 +23,12 @@ export const { readFileSync, existsSync, ensureDir } = fsExtra;
 
 export function getAdapter(options: Options): AstroAdapter {
   const require = createRequire(import.meta.url);
-  const serverEntrypoint = path.join(require.resolve("@astrojs/node"), "..", "server.js");
-  const previewEntrypoint = path.join(require.resolve("@astrojs/node"), "..", "preview.js");
+  // The app's version first: npm workspaces can install this adapter next to another app's `@astrojs/node`.
+  const nodeAdapter = require.resolve("@astrojs/node", {
+    paths: [process.cwd(), fileURLToPath(import.meta.url)],
+  });
+  const serverEntrypoint = path.join(nodeAdapter, "..", "server.js");
+  const previewEntrypoint = path.join(nodeAdapter, "..", "preview.js");
 
   if (usesVirtualConfig()) {
     return {
