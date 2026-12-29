@@ -5,7 +5,12 @@ import { join, dirname, relative, normalize } from "path";
 import { fileURLToPath } from "url";
 import { stringify as yamlStringify } from "yaml";
 
-import { PHASE_PRODUCTION_BUILD, ROUTES_MANIFEST, MIDDLEWARE_MANIFEST } from "./constants.js";
+import {
+  PHASE_PRODUCTION_BUILD,
+  ROUTES_MANIFEST,
+  MIDDLEWARE_MANIFEST,
+  FUNCTIONS_CONFIG_MANIFEST,
+} from "./constants.js";
 import {
   OutputBundleOptions,
   RoutesManifest,
@@ -14,6 +19,7 @@ import {
 } from "./interfaces.js";
 import { NextConfig, NextConfigComplete } from "next/dist/server/config-shared.js";
 import type { Header } from "next/dist/lib/load-custom-routes.js";
+import type { FunctionsConfigManifest } from "next/dist/build/index.js";
 import { OutputBundleConfig, updateOrCreateGitignore } from "@apphosting/common";
 
 // fs-extra is CJS, readJson can't be imported using shorthand
@@ -60,7 +66,25 @@ export async function loadConfig(root: string, projectRoot: string): Promise<Nex
     await import(configPath);
 
   const loadConfig = nextServerConfig.default;
-  return await loadConfig(PHASE_PRODUCTION_BUILD, root);
+  try {
+    return await loadConfig(PHASE_PRODUCTION_BUILD, root);
+  } catch (err) {
+    // Next 16+ rejects Turbopack-only options when TURBOPACK is unset, but `next build`
+    // sets TURBOPACK=auto itself when no bundler flag is passed. Retry the way it would.
+    if (
+      process.env.TURBOPACK !== undefined ||
+      !(err instanceof Error && err.message.includes("is only supported with Turbopack"))
+    ) {
+      throw err;
+    }
+    process.env.TURBOPACK = "auto";
+    try {
+      return await loadConfig(PHASE_PRODUCTION_BUILD, root);
+    } finally {
+      // `next build --webpack` exits with "Multiple bundler flags set" if TURBOPACK reaches it.
+      delete process.env.TURBOPACK;
+    }
+  }
 }
 
 // Processes header routes the way Next.js processes the headers in next.config, which adds the
@@ -117,6 +141,23 @@ export function loadMiddlewareManifest(
   const manifestPath = join(standalonePath, distDir, `server/${MIDDLEWARE_MANIFEST}`);
   const json = readFileSync(manifestPath, "utf-8");
   return JSON.parse(json) as MiddlewareManifest;
+}
+
+/**
+ * Loads the functions config manifest from the standalone directory. Node.js middleware, including
+ * Next.js 16's proxy, is listed here instead of in the middleware manifest.
+ * @param standalonePath The path to the standalone directory.
+ * @param distDir The path to the dist directory.
+ * @return The functions config manifest, or undefined if it is absent from the standalone output (e.g. Next.js < 15.2).
+ */
+export function loadFunctionsConfigManifest(
+  standalonePath: string,
+  distDir: string,
+): FunctionsConfigManifest | undefined {
+  const manifestPath = join(standalonePath, distDir, `server/${FUNCTIONS_CONFIG_MANIFEST}`);
+  if (!existsSync(manifestPath)) return undefined;
+  const manifest: FunctionsConfigManifest = JSON.parse(readFileSync(manifestPath, "utf-8"));
+  return manifest;
 }
 
 /**
