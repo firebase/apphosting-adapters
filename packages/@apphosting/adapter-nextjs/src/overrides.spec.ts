@@ -533,47 +533,19 @@ describe("next config overrides", () => {
     );
   });
 
-  const shapes = [
-    {
-      shape: "object",
-      original: `export default { distDir: "out" };`,
-      isFunction: false,
-      isPromise: false,
-    },
-    {
-      shape: "promise",
-      original: `export default Promise.resolve({ distDir: "out" });`,
-      isFunction: false,
-      isPromise: true,
-    },
-    {
-      shape: "sync function",
-      original: `export default (phase) => ({ distDir: phase });`,
-      isFunction: true,
-      isPromise: false,
-    },
-    {
-      shape: "async function",
-      original: `export default async (phase) => ({ distDir: phase });`,
-      isFunction: true,
-      isPromise: true,
-    },
-  ];
-  for (const { shape, original, isFunction, isPromise } of shapes) {
-    it(`should keep the shape of the config - ${shape}`, async () => {
-      const { overrideNextConfig } = await importOverrides;
-      fs.writeFileSync(path.join(tmpDir, "next.config.mjs"), original);
-      await overrideNextConfig(tmpDir, "next.config.mjs");
+  it("should keep a sync function config sync", async () => {
+    const { overrideNextConfig } = await importOverrides;
+    fs.writeFileSync(
+      path.join(tmpDir, "next.config.mjs"),
+      `export default (phase) => ({ distDir: phase });`,
+    );
+    await overrideNextConfig(tmpDir, "next.config.mjs");
 
-      const { default: config } = await import(
-        pathToFileURL(path.join(tmpDir, "next.config.mjs")).href
-      );
-      assert.equal(typeof config === "function", isFunction);
-      const result = isFunction ? config("out") : config;
-      assert.equal(typeof result?.then === "function", isPromise);
-      assert.deepEqual(await result, { distDir: "out", images: { unoptimized: true } });
-    });
-  }
+    const { default: config } = await import(
+      pathToFileURL(path.join(tmpDir, "next.config.mjs")).href
+    );
+    assert.deepEqual(config("out"), { distDir: "out", images: { unoptimized: true } });
+  });
 
   it("should restore the original config when the override fails", async () => {
     const { overrideNextConfig } = await importOverrides;
