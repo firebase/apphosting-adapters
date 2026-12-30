@@ -56,7 +56,7 @@ jobs:
     needs: build
     strategy:
       matrix:
-        node: [18, 22]
+        node: [18, 22, 24, 26]
       fail-fast: false
     name: Test Node ${{ matrix.node }}
     steps:
