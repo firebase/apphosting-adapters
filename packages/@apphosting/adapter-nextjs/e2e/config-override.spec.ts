@@ -127,6 +127,64 @@ describe("next.config override", () => {
     }
   });
 
+  it("should keep the root out of the CDN with i18n", async function () {
+    if (!scenario.includes("with-i18n-locale-detection")) {
+      // eslint-disable-next-line @typescript-eslint/no-invalid-this
+      this.skip();
+    }
+
+    const response = await fetch(host, { headers: { "accept-language": "en" } });
+    assert.ok(response.ok);
+    assert.equal(response.headers.get("x-fah-middleware"), "true");
+    const vary = response.headers.get("vary")?.toLowerCase() ?? "";
+    assert.ok(
+      ["origin", "accept-encoding"].every((value) => vary.includes(value)),
+      `Root vary header is ${response.headers.get("vary")}`,
+    );
+  });
+
+  it("should still redirect the root to the detected locale with i18n", async function () {
+    if (!scenario.includes("with-i18n-locale-detection")) {
+      // eslint-disable-next-line @typescript-eslint/no-invalid-this
+      this.skip();
+    }
+
+    const response = await fetch(host, {
+      headers: { "accept-language": "fr" },
+      redirect: "manual",
+    });
+    assert.equal(response.status, 307);
+    assert.equal(response.headers.get("location"), "/fr");
+    assert.equal(response.headers.get("cache-control"), null);
+  });
+
+  it("should redirect the root to the NEXT_LOCALE cookie's locale with i18n", async function () {
+    if (!scenario.includes("with-i18n-locale-detection")) {
+      // eslint-disable-next-line @typescript-eslint/no-invalid-this
+      this.skip();
+    }
+
+    const response = await fetch(host, {
+      headers: { "accept-language": "en", cookie: "NEXT_LOCALE=fr" },
+      redirect: "manual",
+    });
+    assert.equal(response.status, 307);
+    assert.equal(response.headers.get("location"), "/fr");
+    assert.equal(response.headers.get("cache-control"), null);
+  });
+
+  it("should keep other locales cacheable with i18n", async function () {
+    if (!scenario.includes("with-i18n-locale-detection")) {
+      // eslint-disable-next-line @typescript-eslint/no-invalid-this
+      this.skip();
+    }
+
+    const response = await fetch(posix.join(host, "fr"), { headers: { "accept-language": "fr" } });
+    assert.ok(response.ok);
+    assert.equal(response.headers.get("x-fah-middleware"), null);
+    assert.ok(response.headers.get("cache-control")?.includes("s-maxage"));
+  });
+
   it("should not override images.unoptimized if user explicitly defines configs", async function () {
     if (
       !scenario.includes("with-images-unoptimized-false") &&
