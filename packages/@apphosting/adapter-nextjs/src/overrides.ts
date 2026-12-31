@@ -83,6 +83,7 @@ export async function overrideNextConfig(projectRoot: string, nextConfigFileName
  */
 function getCustomNextConfig(importStatement: string, fileExtension: string) {
   const isEsm = [".mjs", ".mts", ".ts"].includes(fileExtension);
+  const typeAssertion = [".mts", ".ts"].includes(fileExtension) ? " as typeof originalConfig" : "";
   return `
   // @ts-nocheck
   ${importStatement}
@@ -98,14 +99,14 @@ function getCustomNextConfig(importStatement: string, fileExtension: string) {
     },
   });
 
-  const config = typeof originalConfig === 'function'
-    ? async (...args) => {
-        const resolvedConfig = await originalConfig(...args);
-        return fahOptimizedConfig(resolvedConfig);
-      }
-    : fahOptimizedConfig(originalConfig);
+  const fahOptimize = (value) =>
+    typeof value?.then === 'function' ? value.then(fahOptimizedConfig) : fahOptimizedConfig(value);
 
-  ${isEsm ? "export default config;" : "module.exports = config;"}
+  const config = typeof originalConfig === 'function'
+    ? (...args) => fahOptimize(originalConfig(...args))
+    : fahOptimize(originalConfig);
+
+  ${isEsm ? `export default config${typeAssertion};` : "module.exports = config;"}
   `;
 }
 
