@@ -22,6 +22,29 @@ describe("resolveImageEntrypoint", () => {
   });
 });
 
+describe("servesPrerenderedRedirects", () => {
+  it("leaves redirects to @astrojs/node >=9.5.0 with astro >=5.14.5", async () => {
+    const { servesPrerenderedRedirects } = await importUtils;
+    assert.equal(servesPrerenderedRedirects("5.14.5", "9.5.0"), true);
+    assert.equal(servesPrerenderedRedirects("6.0.0", "10.0.0"), true);
+    assert.equal(servesPrerenderedRedirects("7.4.14", "11.1.15"), true);
+  });
+
+  it("keeps the build's redirect pages for older astro or @astrojs/node versions", async () => {
+    const { servesPrerenderedRedirects } = await importUtils;
+    assert.equal(servesPrerenderedRedirects("5.14.4", "9.5.0"), false);
+    assert.equal(servesPrerenderedRedirects("5.18.2", "9.4.6"), false);
+  });
+
+  it("keeps the build's redirect pages for prerelease or unknown versions", async () => {
+    const { servesPrerenderedRedirects } = await importUtils;
+    assert.equal(servesPrerenderedRedirects("7.4.14", "10.0.0-beta.1"), false);
+    assert.equal(servesPrerenderedRedirects("5.14.5", "9.5.0-beta.1"), false);
+    assert.equal(servesPrerenderedRedirects(undefined, "11.1.15"), false);
+    assert.equal(servesPrerenderedRedirects("7.4.14", undefined), false);
+  });
+});
+
 describe("createConfigPlugin", () => {
   const config = { mode: "standalone", host: true, port: 4321 } as Options;
 

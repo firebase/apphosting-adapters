@@ -12,7 +12,9 @@ import {
   createConfigPlugin,
   getPackageVersion,
   resolveImageEntrypoint,
+  servesPrerenderedRedirects,
   ASTRO_PACKAGE_NAME,
+  ASTROJS_NODE_PACKAGE_NAME,
   SUPPORTED_ASTRO_FEATURES,
   usesVirtualConfig,
 } from "./utils.js";
@@ -21,8 +23,12 @@ export const { readFileSync, existsSync, ensureDir } = fsExtra;
 
 export function getAdapter(options: Options): AstroAdapter {
   const require = createRequire(import.meta.url);
-  const serverEntrypoint = path.join(require.resolve("@astrojs/node"), "..", "server.js");
-  const previewEntrypoint = path.join(require.resolve("@astrojs/node"), "..", "preview.js");
+  // The app's version first: npm workspaces can install this adapter next to another app's `@astrojs/node`.
+  const nodeAdapter = require.resolve("@astrojs/node", {
+    paths: [process.cwd(), fileURLToPath(import.meta.url)],
+  });
+  const serverEntrypoint = path.join(nodeAdapter, "..", "server.js");
+  const previewEntrypoint = path.join(nodeAdapter, "..", "preview.js");
 
   if (usesVirtualConfig()) {
     return {
@@ -62,6 +68,14 @@ export default function createIntegration(userOptions: UserOptions): AstroIntegr
     hooks: {
       "astro:config:setup": ({ updateConfig, config, command }) => {
         updateConfig({
+          build: {
+            redirects:
+              config.build.redirects &&
+              !servesPrerenderedRedirects(
+                getPackageVersion(ASTRO_PACKAGE_NAME),
+                getPackageVersion(ASTROJS_NODE_PACKAGE_NAME),
+              ),
+          },
           image: {
             endpoint: {
               route: config.image.endpoint?.route,
