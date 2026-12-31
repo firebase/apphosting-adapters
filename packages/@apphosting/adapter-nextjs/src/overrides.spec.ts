@@ -392,12 +392,12 @@ describe("next config overrides", () => {
       : {}),
   });
 
+  const fahOptimize = (value) =>
+    typeof value?.then === 'function' ? value.then(fahOptimizedConfig) : fahOptimizedConfig(value);
+
   const config = typeof originalConfig === 'function'
-    ? async (...args) => {
-        const resolvedConfig = await originalConfig(...args);
-        return fahOptimizedConfig(resolvedConfig);
-      }
-    : fahOptimizedConfig(originalConfig);
+    ? (...args) => fahOptimize(originalConfig(...args))
+    : fahOptimize(originalConfig);
   `;
 
   beforeEach(() => {
@@ -524,7 +524,7 @@ describe("next config overrides", () => {
 
       ${nextConfigOverrideBody}
 
-      export default config;
+      export default config as typeof originalConfig;
       `),
     );
   });
@@ -554,9 +554,23 @@ describe("next config overrides", () => {
 
       ${nextConfigOverrideBody}
 
-      export default config;
+      export default config as typeof originalConfig;
       `),
     );
+  });
+
+  it("should keep a sync function config sync", async () => {
+    const { overrideNextConfig } = await importOverrides;
+    fs.writeFileSync(
+      path.join(tmpDir, "next.config.mjs"),
+      `export default (phase) => ({ distDir: phase });`,
+    );
+    await overrideNextConfig(tmpDir, "next.config.mjs");
+
+    const { default: config } = await import(
+      pathToFileURL(path.join(tmpDir, "next.config.mjs")).href
+    );
+    assert.deepEqual(config("out"), { distDir: "out", images: { unoptimized: true } });
   });
 
   it("should restore the original config when the override fails", async () => {
@@ -730,12 +744,12 @@ describe("next config restore", () => {
     },
   });
 
+  const fahOptimize = (value) =>
+    typeof value?.then === 'function' ? value.then(fahOptimizedConfig) : fahOptimizedConfig(value);
+
   const config = typeof originalConfig === 'function'
-    ? async (...args) => {
-        const resolvedConfig = await originalConfig(...args);
-        return fahOptimizedConfig(resolvedConfig);
-      }
-    : fahOptimizedConfig(originalConfig);
+    ? (...args) => fahOptimize(originalConfig(...args))
+    : fahOptimize(originalConfig);
   `;
 
   beforeEach(() => {

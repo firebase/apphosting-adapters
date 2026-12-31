@@ -131,6 +131,24 @@ tests:
 
       export default nextConfig
     file: next.config.mjs
+  - name: with-promise-config
+    config: |
+      export default Promise.resolve({
+        async headers() {
+          return [
+            {
+              source: '/:path*',
+              headers: [
+                {
+                  key: 'x-custom-header',
+                  value: 'mjs-config-value',
+                },
+              ],
+            },
+          ];
+        }
+      })
+    file: next.config.mjs
   - name: with-empty-config
     config: |
       // @ts-check
